@@ -1,0 +1,38 @@
+-- Forward-only migration 002 (PostgreSQL): Reliability, Offline Monitoring, Delayed SMS Sync & Canonical Payment Status
+
+ALTER TABLE android_devices ADD COLUMN IF NOT EXISTS pending_event_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE android_devices ADD COLUMN IF NOT EXISTS last_successful_sync_at TIMESTAMPTZ;
+ALTER TABLE android_devices ADD COLUMN IF NOT EXISTS offline_threshold_sec INTEGER NOT NULL DEFAULT 300;
+ALTER TABLE android_devices ADD COLUMN IF NOT EXISTS offline_alert_sent_at TIMESTAMPTZ;
+ALTER TABLE android_devices ADD COLUMN IF NOT EXISTS last_reboot_at TIMESTAMPTZ;
+ALTER TABLE android_devices ADD COLUMN IF NOT EXISTS last_sync_error TEXT;
+
+ALTER TABLE sms_events ADD COLUMN IF NOT EXISTS client_event_id TEXT;
+ALTER TABLE sms_events ADD COLUMN IF NOT EXISTS sync_status TEXT NOT NULL DEFAULT 'SYNCED';
+ALTER TABLE sms_events ADD COLUMN IF NOT EXISTS is_delayed BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE sms_events ADD COLUMN IF NOT EXISTS captured_at TIMESTAMPTZ;
+ALTER TABLE sms_events ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sms_device_client_event
+  ON sms_events(device_id, client_event_id)
+  WHERE client_event_id IS NOT NULL;
+
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS tx_direction TEXT NOT NULL DEFAULT 'INCOMING';
+
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'PENDING_VERIFICATION';
+ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'PENDING_VERIFICATION';
+
+UPDATE invoices SET payment_status = CASE
+  WHEN status = 'PAID' THEN 'SUCCESSFUL'
+  WHEN status IN ('MANUAL_VERIFICATION_PENDING', 'OVERPAID', 'FAILED') THEN 'REVIEW_REQUIRED'
+  WHEN status IN ('REJECTED', 'EXPIRED', 'REVERSED') THEN 'REJECTED'
+  ELSE 'PENDING_VERIFICATION'
+END;
+
+UPDATE payment_attempts SET payment_status = CASE
+  WHEN status = 'PAID' THEN 'SUCCESSFUL'
+  WHEN status IN ('MANUAL_VERIFICATION_PENDING', 'OVERPAID', 'FAILED') THEN 'REVIEW_REQUIRED'
+  WHEN status = 'REJECTED' AND review_reason LIKE '%already used%' THEN 'DUPLICATE'
+  WHEN status = 'REJECTED' THEN 'REJECTED'
+  ELSE 'PENDING_VERIFICATION'
+END;

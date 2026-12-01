@@ -1,0 +1,6 @@
+{
+  "name": "Dhroon PayLedger",
+  "description": "Independent multi-tenant Payment Management & Verification Platform with Android SMS gateway, HMAC authentication, manual/auto reconciliation, and webhooks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

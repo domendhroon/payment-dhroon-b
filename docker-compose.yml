@@ -1,0 +1,69 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: payledger-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-payledger}
+      POSTGRES_USER: ${POSTGRES_USER:-payledger}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./server/db/migrations_pg:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-payledger}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal
+
+  api:
+    build: .
+    container_name: payledger-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_URL: ${APP_URL:-https://payment.dhroon.xyz}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://payment.dhroon.xyz}
+      DATABASE_CLIENT: postgres
+      DATABASE_URL: postgres://${POSTGRES_USER:-payledger}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-payledger}
+    expose:
+      - "3000"
+    volumes:
+      - app_data:/app/data
+    networks:
+      - internal
+      - web
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: payledger-nginx
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+    networks:
+      - web
+
+volumes:
+  pg_data:
+  app_data:
+
+networks:
+  internal:
+    driver: bridge
+  web:
+    driver: bridge
