@@ -12,5 +12,7 @@ data/
 *.sqlite
 .env*
 !.env.example
+.aistudio/
+public/assets/aistudio/
 .vscode/
 .idea/

@@ -3,8 +3,6 @@ services:
     build: .
     container_name: payledger-api
     restart: unless-stopped
-    env_file:
-      - .env
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -12,6 +10,9 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://payment.dhroon.xyz}
       DATABASE_CLIENT: ${DATABASE_CLIENT:-sqlite}
       SQLITE_PATH: ${SQLITE_PATH:-/app/data/payledger.db}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:-}
+      ADMIN_BOOTSTRAP_PASSCODE: ${ADMIN_BOOTSTRAP_PASSCODE:-}
     ports:
       # VPS host port 3005 (localhost-only) -> container port 3000
       # Host Nginx (or Reverse Proxy) forwards https://payment.dhroon.xyz -> http://127.0.0.1:3005

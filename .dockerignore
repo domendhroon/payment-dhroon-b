@@ -5,6 +5,8 @@ coverage
 data
 .git
 .gitignore
+.aistudio
+public/assets/aistudio
 .env
 .env.*
 !.env.example
