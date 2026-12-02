@@ -1,30 +1,8 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: payledger-postgres
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-payledger}
-      POSTGRES_USER: ${POSTGRES_USER:-payledger}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    volumes:
-      - pg_data:/var/lib/postgresql/data
-      - ./server/db/migrations_pg:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-payledger}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - internal
-
   api:
     build: .
     container_name: payledger-api
     restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
     env_file:
       - .env
     environment:
@@ -32,17 +10,22 @@ services:
       PORT: 3000
       APP_URL: ${APP_URL:-https://payment.dhroon.xyz}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://payment.dhroon.xyz}
-      DATABASE_CLIENT: postgres
-      DATABASE_URL: postgres://${POSTGRES_USER:-payledger}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-payledger}
-    expose:
-      - "3000"
+      DATABASE_CLIENT: ${DATABASE_CLIENT:-sqlite}
+      SQLITE_PATH: ${SQLITE_PATH:-/app/data/payledger.db}
+    ports:
+      # VPS host port 3005 (localhost-only) -> container port 3000
+      # Host Nginx (or Reverse Proxy) forwards https://payment.dhroon.xyz -> http://127.0.0.1:3005
+      - "127.0.0.1:3005:3000"
     volumes:
       - app_data:/app/data
     networks:
       - internal
       - web
 
+  # Optional: only needed on a clean VPS where ports 80/443 are NOT already used
+  # Start with: docker compose --profile bundled-nginx up -d
   nginx:
+    profiles: ["bundled-nginx"]
     image: nginx:1.27-alpine
     container_name: payledger-nginx
     restart: unless-stopped
@@ -57,6 +40,28 @@ services:
       - /var/www/certbot:/var/www/certbot:ro
     networks:
       - web
+
+  # Optional: current app runtime uses SQLite in app_data (/app/data/payledger.db)
+  # Start only if needed with: docker compose --profile postgres up -d
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:16-alpine
+    container_name: payledger-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-payledger}
+      POSTGRES_USER: ${POSTGRES_USER:-payledger}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./server/db/migrations_pg:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-payledger}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal
 
 volumes:
   pg_data:

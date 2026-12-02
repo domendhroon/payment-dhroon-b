@@ -2,22 +2,24 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 
+RUN apk add --no-cache python3 make g++
+
 COPY package*.json ./
-RUN npm ci
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
 COPY . .
-RUN npm run build
+RUN npm run build && npm prune --omit=dev
 
 FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 
-RUN addgroup -S payledger && adduser -S payledger -G payledger
+RUN addgroup -S payledger && adduser -S payledger -G payledger \
+  && npm install -g tsx
 
 COPY --from=builder /app/package*.json ./
-RUN npm ci --omit=dev && npm install -g tsx
-
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/server.ts ./server.ts

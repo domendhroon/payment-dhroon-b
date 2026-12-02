@@ -1,0 +1,17 @@
+node_modules
+dist
+build
+coverage
+data
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+*.keystore
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+.DS_Store
