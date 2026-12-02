@@ -17,33 +17,119 @@ const deviceLimiter = createRateLimiter({
   keyPrefix: 'device',
 });
 
-const enrollSchema = z.object({
-  pairingToken: z.string().min(12).max(128),
-  deviceUid: z.string().min(4).max(120),
-  deviceName: z.string().min(2).max(120),
-  appVersion: z.string().max(40).optional(),
-  simInfo: z
-    .array(
-      z.object({
-        slot: z.number().int().min(0).max(4),
-        carrier: z.string().max(80).optional(),
-        number: z.string().max(30).optional(),
-        iccidHash: z.string().max(128).optional(),
-      })
-    )
-    .optional(),
-});
+const simItemSchema = z.record(z.string(), z.unknown());
+
+const enrollSchema = z
+  .object({
+    pairingToken: z.string().min(4).max(128).optional(),
+    pairing_token: z.string().min(4).max(128).optional(),
+    pairingCode: z.string().min(4).max(128).optional(),
+    pairing_code: z.string().min(4).max(128).optional(),
+    token: z.string().min(4).max(128).optional(),
+    deviceUid: z.string().min(2).max(120).optional(),
+    device_uid: z.string().min(2).max(120).optional(),
+    deviceId: z.string().min(2).max(120).optional(),
+    device_id: z.string().min(2).max(120).optional(),
+    deviceName: z.string().min(1).max(120).optional(),
+    device_name: z.string().min(1).max(120).optional(),
+    deviceLabel: z.string().min(1).max(120).optional(),
+    device_label: z.string().min(1).max(120).optional(),
+    label: z.string().min(1).max(120).optional(),
+    appVersion: z.string().max(40).nullish(),
+    app_version: z.string().max(40).nullish(),
+    version: z.string().max(40).nullish(),
+    simInfo: z.array(simItemSchema).nullish(),
+    sim_info: z.array(simItemSchema).nullish(),
+    sims: z.array(simItemSchema).nullish(),
+    simSlots: z.array(simItemSchema).nullish(),
+    sim_slots: z.array(simItemSchema).nullish(),
+  })
+  .passthrough();
+
+function formatZodErrorMessage(err: z.ZodError): string {
+  const flat = err.flatten();
+  const parts = Object.entries(flat.fieldErrors)
+    .filter(([, msgs]) => Array.isArray(msgs) && msgs.length > 0)
+    .map(([field, msgs]) => `${field}: ${(msgs as string[])[0]}`);
+  if (parts.length > 0) return `VALIDATION_ERROR (${parts.join('; ')})`;
+  if (flat.formErrors.length > 0) return `VALIDATION_ERROR (${flat.formErrors[0]})`;
+  return 'VALIDATION_ERROR';
+}
 
 // POST /api/v1/devices/enroll (Pairing token exchange -> returns HMAC secret ONCE)
 deviceRoutes.post('/enroll', deviceLimiter, (req, res) => {
-  const parsed = enrollSchema.safeParse(req.body);
+  const parsed = enrollSchema.safeParse(req.body || {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    const msg = formatZodErrorMessage(parsed.error);
+    console.warn('[devices/enroll] 400', msg, 'keys:', Object.keys((req.body as Record<string, unknown>) || {}));
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: msg,
+      details: parsed.error.flatten(),
+    });
     return;
   }
 
+  const rawPairingToken = (
+    parsed.data.pairingToken ??
+    parsed.data.pairing_token ??
+    parsed.data.pairingCode ??
+    parsed.data.pairing_code ??
+    parsed.data.token ??
+    ''
+  ).trim();
+  const rawDeviceUid = (
+    parsed.data.deviceUid ??
+    parsed.data.device_uid ??
+    parsed.data.deviceId ??
+    parsed.data.device_id ??
+    ''
+  ).trim();
+  const rawDeviceName = (
+    parsed.data.deviceName ??
+    parsed.data.device_name ??
+    parsed.data.deviceLabel ??
+    parsed.data.device_label ??
+    parsed.data.label ??
+    ''
+  ).trim();
+  const rawAppVersion = parsed.data.appVersion ?? parsed.data.app_version ?? parsed.data.version ?? null;
+  const rawSimList =
+    parsed.data.simInfo ??
+    parsed.data.sim_info ??
+    parsed.data.sims ??
+    parsed.data.simSlots ??
+    parsed.data.sim_slots ??
+    [];
+
+  const missing: string[] = [];
+  if (rawPairingToken.length < 12) missing.push('pairingToken (min 12 chars)');
+  if (rawDeviceUid.length < 4) missing.push('deviceUid (min 4 chars)');
+  if (rawDeviceName.length < 2) missing.push('deviceName (min 2 chars)');
+  if (missing.length > 0) {
+    const msg = `VALIDATION_ERROR (missing/invalid: ${missing.join(', ')})`;
+    console.warn('[devices/enroll] 400', msg, 'keys:', Object.keys((req.body as Record<string, unknown>) || {}));
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: msg,
+      receivedKeys: Object.keys((req.body as Record<string, unknown>) || {}),
+    });
+    return;
+  }
+
+  const normalizedSimInfo = rawSimList.map((item, idx) => {
+    const rawSlot = Number(item.slot ?? item.simSlot ?? item.sim_slot ?? item.slotIndex ?? item.slot_index ?? idx);
+    return {
+      ...item,
+      slot: Number.isFinite(rawSlot) && rawSlot >= 0 ? Math.trunc(rawSlot) : idx,
+      carrier: typeof (item.carrier ?? item.carrierName) === 'string' ? String(item.carrier ?? item.carrierName) : undefined,
+      number: typeof (item.number ?? item.phoneNumber) === 'string' ? String(item.number ?? item.phoneNumber) : undefined,
+      iccidHash: typeof item.iccidHash === 'string' ? item.iccidHash : undefined,
+    };
+  });
+
   const db = getDb();
-  const tokenHash = sha256Hex(parsed.data.pairingToken.trim());
+  const tokenHash = sha256Hex(rawPairingToken);
 
   try {
     const result = withImmediateTransaction(db, () => {
@@ -70,7 +156,7 @@ deviceRoutes.post('/enroll', deviceLimiter, (req, res) => {
 
       const existingDevice = db
         .prepare('SELECT id FROM android_devices WHERE device_uid = ?')
-        .get(parsed.data.deviceUid.trim()) as { id: string } | undefined;
+        .get(rawDeviceUid) as { id: string } | undefined;
       if (existingDevice) {
         throw new Error('DEVICE_UID_ALREADY_ENROLLED');
       }
@@ -87,12 +173,12 @@ deviceRoutes.post('/enroll', deviceLimiter, (req, res) => {
       ).run(
         deviceId,
         pairing.business_id,
-        parsed.data.deviceUid.trim(),
-        parsed.data.deviceName.trim(),
+        rawDeviceUid,
+        rawDeviceName,
         tokenHash,
         encryptedSecret,
-        JSON.stringify(parsed.data.simInfo || []),
-        parsed.data.appVersion || null
+        JSON.stringify(normalizedSimInfo),
+        rawAppVersion
       );
 
       db.prepare(
@@ -108,14 +194,14 @@ deviceRoutes.post('/enroll', deviceLimiter, (req, res) => {
         action: 'DEVICE_ENROLLED',
         resourceType: 'ANDROID_DEVICE',
         resourceId: deviceId,
-        newState: { deviceUid: parsed.data.deviceUid, status: 'PENDING_APPROVAL' },
+        newState: { deviceUid: rawDeviceUid, status: 'PENDING_APPROVAL' },
         ipAddress: req.ip,
       });
 
       return {
         deviceId,
         businessId: pairing.business_id,
-        deviceUid: parsed.data.deviceUid.trim(),
+        deviceUid: rawDeviceUid,
         status: 'PENDING_APPROVAL',
         hmacSecret,
         hmacAlgorithm: 'HMAC-SHA256',
@@ -144,20 +230,26 @@ deviceRoutes.get('/status', deviceLimiter, requireDeviceHmac, (req, res) => {
 
 // POST /api/v1/devices/heartbeat
 deviceRoutes.post('/heartbeat', deviceLimiter, requireDeviceHmac, (req, res) => {
-  const schema = z.object({
-    appVersion: z.string().max(40).optional(),
-    batteryPct: z.number().min(0).max(100).optional(),
-    networkType: z.string().max(40).optional(),
-    isCharging: z.boolean().optional(),
-    queueDepth: z.number().int().min(0).optional(),
-    pendingEventCount: z.number().int().min(0).optional(),
-    lastRebootAt: z.string().max(64).optional(),
-    lastSyncError: z.string().max(240).nullable().optional(),
-    simInfo: z.array(z.record(z.string(), z.unknown())).optional(),
-  });
+  const schema = z
+    .object({
+      appVersion: z.string().max(40).nullish(),
+      batteryPct: z.number().min(0).max(100).nullish(),
+      networkType: z.string().max(40).nullish(),
+      isCharging: z.boolean().nullish(),
+      queueDepth: z.number().int().min(0).nullish(),
+      pendingEventCount: z.number().int().min(0).nullish(),
+      lastRebootAt: z.string().max(64).nullish(),
+      lastSyncError: z.string().max(240).nullish(),
+      simInfo: z.array(z.record(z.string(), z.unknown())).nullish(),
+    })
+    .passthrough();
   const parsed = schema.safeParse(req.body || {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: formatZodErrorMessage(parsed.error),
+      details: parsed.error.flatten(),
+    });
     return;
   }
 
@@ -273,23 +365,35 @@ deviceRoutes.get('/config', deviceLimiter, requireDeviceHmac, (req, res) => {
   });
 });
 
-const singleSmsSchema = z.object({
-  senderAddress: z.string().min(1).max(64),
-  body: z.string().min(5).max(2000),
-  receivedAt: z.string().min(10).max(64),
-  capturedAt: z.string().max(64).optional(),
-  simSlot: z.number().int().min(0).max(4).nullable().optional(),
-  hintedProviderCode: z.string().max(40).optional(),
-  clientEventId: z.string().max(128).optional(),
-  retryCount: z.number().int().min(0).max(1000).optional(),
-  pendingEventCount: z.number().int().min(0).optional(),
-});
+function normalizeTimestamp(val: string | number | null | undefined): string | undefined {
+  if (val === null || val === undefined) return undefined;
+  if (typeof val === 'number') return new Date(val).toISOString();
+  return val;
+}
+
+const singleSmsSchema = z
+  .object({
+    senderAddress: z.string().min(1).max(64),
+    body: z.string().min(5).max(2000),
+    receivedAt: z.union([z.string().min(10).max(64), z.number().int().positive()]),
+    capturedAt: z.union([z.string().max(64), z.number().int().positive()]).nullish(),
+    simSlot: z.number().int().min(0).max(99).nullish(),
+    hintedProviderCode: z.string().max(40).nullish(),
+    clientEventId: z.string().max(128).nullish(),
+    retryCount: z.number().int().min(0).max(1000).nullish(),
+    pendingEventCount: z.number().int().min(0).nullish(),
+  })
+  .passthrough();
 
 // POST /api/v1/sms/events
 smsRoutes.post('/events', deviceLimiter, requireDeviceHmac, (req, res) => {
   const parsed = singleSmsSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: formatZodErrorMessage(parsed.error),
+      details: parsed.error.flatten(),
+    });
     return;
   }
 
@@ -300,15 +404,15 @@ smsRoutes.post('/events', deviceLimiter, requireDeviceHmac, (req, res) => {
       businessId: req.authDevice!.businessId,
       senderAddress: parsed.data.senderAddress,
       body: parsed.data.body,
-      receivedAt: parsed.data.receivedAt,
-      capturedAt: parsed.data.capturedAt,
-      clientEventId: parsed.data.clientEventId,
-      retryCount: parsed.data.retryCount,
-      simSlot: parsed.data.simSlot,
-      hintedProviderCode: parsed.data.hintedProviderCode,
+      receivedAt: normalizeTimestamp(parsed.data.receivedAt)!,
+      capturedAt: normalizeTimestamp(parsed.data.capturedAt),
+      clientEventId: parsed.data.clientEventId ?? undefined,
+      retryCount: parsed.data.retryCount ?? undefined,
+      simSlot: parsed.data.simSlot ?? null,
+      hintedProviderCode: parsed.data.hintedProviderCode ?? undefined,
     });
 
-    markDeviceSynced(db, req.authDevice!.id, parsed.data.pendingEventCount);
+    markDeviceSynced(db, req.authDevice!.id, parsed.data.pendingEventCount ?? undefined);
 
     res.status(result.status === 'PARSED' ? 201 : 200).json({
       acknowledged: true,
@@ -326,12 +430,16 @@ smsRoutes.post('/events', deviceLimiter, requireDeviceHmac, (req, res) => {
 // POST /api/v1/sms/events/batch
 smsRoutes.post('/events/batch', deviceLimiter, requireDeviceHmac, (req, res) => {
   const batchSchema = z.object({
-    pendingEventCount: z.number().int().min(0).optional(),
+    pendingEventCount: z.number().int().min(0).nullish(),
     events: z.array(singleSmsSchema).min(1).max(100),
   });
   const parsed = batchSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: formatZodErrorMessage(parsed.error),
+      details: parsed.error.flatten(),
+    });
     return;
   }
 
@@ -343,12 +451,12 @@ smsRoutes.post('/events/batch', deviceLimiter, requireDeviceHmac, (req, res) => 
         businessId: req.authDevice!.businessId,
         senderAddress: item.senderAddress,
         body: item.body,
-        receivedAt: item.receivedAt,
-        capturedAt: item.capturedAt,
-        clientEventId: item.clientEventId,
-        retryCount: item.retryCount,
-        simSlot: item.simSlot,
-        hintedProviderCode: item.hintedProviderCode,
+        receivedAt: normalizeTimestamp(item.receivedAt)!,
+        capturedAt: normalizeTimestamp(item.capturedAt),
+        clientEventId: item.clientEventId ?? undefined,
+        retryCount: item.retryCount ?? undefined,
+        simSlot: item.simSlot ?? null,
+        hintedProviderCode: item.hintedProviderCode ?? undefined,
       });
       return {
         acknowledged: true,
