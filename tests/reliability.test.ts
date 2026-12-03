@@ -611,4 +611,136 @@ describe('Dhroon PayLedger Reliability, Delayed SMS, Strict Verification & Monit
     ) as { reliability: { isOnline: boolean } };
     expect(dev2Row.reliability.isOnline).toBe(true);
   });
+
+  it('7. Pairing codes stay valid until deleted by admin and allow re-enrolling PENDING_APPROVAL devices', async () => {
+    const issueRes = await request(app)
+      .post('/api/v1/admin/devices/pairing-token')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ businessId: bizId, label: 'Persistent Counter Phone' });
+    expect(issueRes.status).toBe(201);
+    expect(issueRes.body.neverExpires).toBe(true);
+    expect(issueRes.body.expiresAt).toBeNull();
+    const tokenId = issueRes.body.pairingTokenId as string;
+    const pairingToken = issueRes.body.pairingToken as string;
+
+    const listTokens = await request(app)
+      .get('/api/v1/admin/devices/pairing-tokens')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(listTokens.status).toBe(200);
+    expect((listTokens.body.pairingTokens as Array<{ id: string }>).some((t) => t.id === tokenId)).toBe(true);
+
+    // First enroll (using snake_case + null optional fields)
+    const enroll1 = await request(app).post('/api/v1/devices/enroll').send({
+      pairing_token: pairingToken,
+      device_id: 'VIVO-REENROLL-UID-01',
+      device_label: 'vivo V2430',
+      app_version: null,
+      sim_info: [{ slot: -1, subscriptionId: 5, carrier: null, number: null }],
+    });
+    expect(enroll1.status).toBe(201);
+    expect(enroll1.body.status).toBe('PENDING_APPROVAL');
+
+    // Re-enroll same PENDING_APPROVAL device with the same non-deleted pairing code
+    const enroll2 = await request(app).post('/api/v1/devices/enroll').send({
+      pairingToken,
+      deviceUid: 'VIVO-REENROLL-UID-01',
+      deviceName: 'vivo V2430',
+    });
+    expect(enroll2.status).toBe(201);
+    expect(enroll2.body.deviceId).toBe(enroll1.body.deviceId);
+    expect(enroll2.body.hmacSecret).not.toBe(enroll1.body.hmacSecret);
+
+    // Admin deletes the pairing code -> subsequent enrollments fail
+    const delRes = await request(app)
+      .delete(`/api/v1/admin/devices/pairing-tokens/${tokenId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(delRes.status).toBe(200);
+
+    const enrollAfterDelete = await request(app).post('/api/v1/devices/enroll').send({
+      pairingToken,
+      deviceUid: 'VIVO-REENROLL-UID-02',
+      deviceName: 'Another Phone',
+    });
+    expect(enrollAfterDelete.status).toBe(400);
+    expect(enrollAfterDelete.body.error).toBe('INVALID_PAIRING_TOKEN');
+  });
+
+  it('8. Admin sms-events exposes UNPARSED, missing-account FAILED, and PARSED SMS (with OTP redaction & Android aliases)', async () => {
+    // 8a. Send unrecognized SMS + OTP SMS + bKash merchant payment SMS with alias fields & simSlot: -1
+    const unparsedPayload = {
+      sender: 'PROMO',
+      message: 'Special Eid discount 20% off all items today!',
+      timestamp: Date.now(),
+      simSlot: -1,
+    };
+    const unparsedRes = await request(app)
+      .post('/api/v1/sms/events')
+      .set(
+        signDeviceHeaders({
+          deviceId: device1Id,
+          secret: device1Secret,
+          method: 'POST',
+          path: '/api/v1/sms/events',
+          body: unparsedPayload,
+        })
+      )
+      .send(unparsedPayload);
+    expect(unparsedRes.status).toBe(200);
+    expect(unparsedRes.body.acknowledged).toBe(true);
+    expect(unparsedRes.body.syncStatus).toBe('UNPARSED');
+
+    const otpPayload = {
+      senderAddress: 'bKash',
+      body: 'Your bKash verification code OTP is 123456. Never share it.',
+      receivedAt: new Date().toISOString(),
+    };
+    const otpRes = await request(app)
+      .post('/api/v1/sms/events')
+      .set(
+        signDeviceHeaders({
+          deviceId: device1Id,
+          secret: device1Secret,
+          method: 'POST',
+          path: '/api/v1/sms/events',
+          body: otpPayload,
+        })
+      )
+      .send(otpPayload);
+    expect(otpRes.status).toBe(200);
+
+    const merchantSms = {
+      senderAddress: 'bKash',
+      body: 'You have received payment of Tk 250.00 from 01722334455. Ref INV99. TrxID BKMERCH250',
+      receivedAt: new Date().toISOString(),
+      simSlot: -1,
+    };
+    const merchRes = await request(app)
+      .post('/api/v1/sms/events')
+      .set(
+        signDeviceHeaders({
+          deviceId: device1Id,
+          secret: device1Secret,
+          method: 'POST',
+          path: '/api/v1/sms/events',
+          body: merchantSms,
+        })
+      )
+      .send(merchantSms);
+    expect(merchRes.status).toBe(201);
+    expect(merchRes.body.syncStatus).toBe('SYNCED');
+
+    const logsRes = await request(app)
+      .get('/api/v1/admin/sms-events')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(logsRes.status).toBe(200);
+
+    const events = logsRes.body.smsEvents as Array<Record<string, unknown>>;
+    expect(events.some((e) => e.status === 'UNPARSED')).toBe(true);
+    expect(events.some((e) => e.status === 'FAILED')).toBe(true);
+    expect(events.some((e) => e.status === 'PARSED')).toBe(true);
+    const otpEvent = events.find((e) => String(e.sms_preview || '').includes('Redacted'));
+    expect(otpEvent).toBeDefined();
+    const merchEvent = events.find((e) => (e.parsed as Record<string, unknown> | null)?.externalTxId === 'BKMERCH250');
+    expect(merchEvent).toBeDefined();
+  });
 });

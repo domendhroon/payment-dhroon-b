@@ -147,39 +147,54 @@ deviceRoutes.post('/enroll', deviceLimiter, (req, res) => {
       if (!pairing) {
         throw new Error('INVALID_PAIRING_TOKEN');
       }
-      if (pairing.used_at) {
-        throw new Error('PAIRING_TOKEN_USED');
-      }
-      if (new Date(pairing.expires_at).getTime() <= Date.now()) {
-        throw new Error('PAIRING_TOKEN_EXPIRED');
-      }
 
       const existingDevice = db
-        .prepare('SELECT id FROM android_devices WHERE device_uid = ?')
-        .get(rawDeviceUid) as { id: string } | undefined;
-      if (existingDevice) {
+        .prepare('SELECT id, status FROM android_devices WHERE device_uid = ?')
+        .get(rawDeviceUid) as { id: string; status: string } | undefined;
+
+      if (existingDevice && existingDevice.status !== 'PENDING_APPROVAL' && existingDevice.status !== 'REVOKED') {
         throw new Error('DEVICE_UID_ALREADY_ENROLLED');
       }
 
-      const deviceId = generateId('dev');
+      const deviceId = existingDevice ? existingDevice.id : generateId('dev');
       const hmacSecret = generateRandomToken(32);
       const encryptedSecret = encryptSecret(hmacSecret);
 
-      db.prepare(
-        `INSERT INTO android_devices (
-          id, business_id, device_uid, device_name, status, pairing_token_hash,
-          device_secret_enc, sim_info_json, app_version
-        ) VALUES (?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?)`
-      ).run(
-        deviceId,
-        pairing.business_id,
-        rawDeviceUid,
-        rawDeviceName,
-        tokenHash,
-        encryptedSecret,
-        JSON.stringify(normalizedSimInfo),
-        rawAppVersion
-      );
+      if (existingDevice) {
+        db.prepare(
+          `UPDATE android_devices
+           SET business_id = ?, device_name = ?, status = 'PENDING_APPROVAL',
+               pairing_token_hash = ?, device_secret_enc = ?, sim_info_json = ?,
+               app_version = ?, approved_by = NULL, approved_at = NULL,
+               revoked_by = NULL, revoked_at = NULL, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(
+          pairing.business_id,
+          rawDeviceName,
+          tokenHash,
+          encryptedSecret,
+          JSON.stringify(normalizedSimInfo),
+          rawAppVersion,
+          deviceId
+        );
+        db.prepare('DELETE FROM device_nonces WHERE device_id = ?').run(deviceId);
+      } else {
+        db.prepare(
+          `INSERT INTO android_devices (
+            id, business_id, device_uid, device_name, status, pairing_token_hash,
+            device_secret_enc, sim_info_json, app_version
+          ) VALUES (?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?)`
+        ).run(
+          deviceId,
+          pairing.business_id,
+          rawDeviceUid,
+          rawDeviceName,
+          tokenHash,
+          encryptedSecret,
+          JSON.stringify(normalizedSimInfo),
+          rawAppVersion
+        );
+      }
 
       db.prepare(
         `UPDATE device_pairing_tokens
@@ -191,7 +206,7 @@ deviceRoutes.post('/enroll', deviceLimiter, (req, res) => {
         businessId: pairing.business_id,
         actorType: 'DEVICE',
         actorId: deviceId,
-        action: 'DEVICE_ENROLLED',
+        action: existingDevice ? 'DEVICE_RE_ENROLLED' : 'DEVICE_ENROLLED',
         resourceType: 'ANDROID_DEVICE',
         resourceId: deviceId,
         newState: { deviceUid: rawDeviceUid, status: 'PENDING_APPROVAL' },
@@ -368,32 +383,91 @@ deviceRoutes.get('/config', deviceLimiter, requireDeviceHmac, (req, res) => {
 function normalizeTimestamp(val: string | number | null | undefined): string | undefined {
   if (val === null || val === undefined) return undefined;
   if (typeof val === 'number') return new Date(val).toISOString();
-  return val;
+  const trimmed = val.trim();
+  if (/^\d{10,16}$/.test(trimmed)) {
+    const num = Number(trimmed);
+    const ms = trimmed.length <= 10 ? num * 1000 : num;
+    return new Date(ms).toISOString();
+  }
+  return trimmed;
 }
+
+const tsValueSchema = z.union([z.string().min(4).max(64), z.number().int().positive()]);
 
 const singleSmsSchema = z
   .object({
-    senderAddress: z.string().min(1).max(64),
-    body: z.string().min(5).max(2000),
-    receivedAt: z.union([z.string().min(10).max(64), z.number().int().positive()]),
-    capturedAt: z.union([z.string().max(64), z.number().int().positive()]).nullish(),
-    simSlot: z.number().int().min(0).max(99).nullish(),
+    senderAddress: z.string().min(1).max(64).optional(),
+    sender: z.string().min(1).max(64).optional(),
+    from: z.string().min(1).max(64).optional(),
+    address: z.string().min(1).max(64).optional(),
+    body: z.string().min(1).max(2000).optional(),
+    message: z.string().min(1).max(2000).optional(),
+    text: z.string().min(1).max(2000).optional(),
+    smsBody: z.string().min(1).max(2000).optional(),
+    receivedAt: tsValueSchema.optional(),
+    received_at: tsValueSchema.optional(),
+    timestamp: tsValueSchema.optional(),
+    capturedAt: tsValueSchema.nullish(),
+    captured_at: tsValueSchema.nullish(),
+    simSlot: z.number().int().min(-1).max(99).nullish(),
+    sim_slot: z.number().int().min(-1).max(99).nullish(),
     hintedProviderCode: z.string().max(40).nullish(),
     clientEventId: z.string().max(128).nullish(),
+    client_event_id: z.string().max(128).nullish(),
     retryCount: z.number().int().min(0).max(1000).nullish(),
+    retry_count: z.number().int().min(0).max(1000).nullish(),
     pendingEventCount: z.number().int().min(0).nullish(),
   })
   .passthrough();
+
+function extractNormalizedSmsInput(raw: z.infer<typeof singleSmsSchema>) {
+  const senderAddress = (raw.senderAddress ?? raw.sender ?? raw.from ?? raw.address ?? '').trim();
+  const body = (raw.body ?? raw.message ?? raw.text ?? raw.smsBody ?? '').trim();
+  const receivedAt = normalizeTimestamp(raw.receivedAt ?? raw.received_at ?? raw.timestamp);
+  const capturedAt = normalizeTimestamp(raw.capturedAt ?? raw.captured_at);
+  const rawSimSlot = raw.simSlot ?? raw.sim_slot ?? null;
+  const simSlot = rawSimSlot !== null && rawSimSlot >= 0 ? rawSimSlot : null;
+  const clientEventId = raw.clientEventId ?? raw.client_event_id ?? undefined;
+  const retryCount = raw.retryCount ?? raw.retry_count ?? undefined;
+
+  const missing: string[] = [];
+  if (!senderAddress) missing.push('senderAddress');
+  if (body.length < 5) missing.push('body (min 5 chars)');
+  if (!receivedAt) missing.push('receivedAt');
+
+  return {
+    missing,
+    senderAddress,
+    body,
+    receivedAt,
+    capturedAt,
+    simSlot,
+    clientEventId,
+    retryCount,
+    hintedProviderCode: raw.hintedProviderCode ?? undefined,
+    pendingEventCount: raw.pendingEventCount ?? undefined,
+  };
+}
 
 // POST /api/v1/sms/events
 smsRoutes.post('/events', deviceLimiter, requireDeviceHmac, (req, res) => {
   const parsed = singleSmsSchema.safeParse(req.body);
   if (!parsed.success) {
+    const msg = formatZodErrorMessage(parsed.error);
+    console.warn('[sms/events] 400', msg, 'keys:', Object.keys((req.body as Record<string, unknown>) || {}));
     res.status(400).json({
       error: 'VALIDATION_ERROR',
-      message: formatZodErrorMessage(parsed.error),
+      message: msg,
       details: parsed.error.flatten(),
     });
+    return;
+  }
+
+  const normalized = extractNormalizedSmsInput(parsed.data);
+  if (normalized.missing.length > 0 || !normalized.receivedAt) {
+    const msg = `VALIDATION_ERROR (missing/invalid: ${normalized.missing.join(', ')})`;
+    console.warn('[sms/events] 400', msg, 'keys:', Object.keys((req.body as Record<string, unknown>) || {}));
+    res.status(400).json({ error: 'VALIDATION_ERROR', message: msg });
     return;
   }
 
@@ -402,21 +476,21 @@ smsRoutes.post('/events', deviceLimiter, requireDeviceHmac, (req, res) => {
     const result = ingestSmsAndEvaluate(db, {
       deviceId: req.authDevice!.id,
       businessId: req.authDevice!.businessId,
-      senderAddress: parsed.data.senderAddress,
-      body: parsed.data.body,
-      receivedAt: normalizeTimestamp(parsed.data.receivedAt)!,
-      capturedAt: normalizeTimestamp(parsed.data.capturedAt),
-      clientEventId: parsed.data.clientEventId ?? undefined,
-      retryCount: parsed.data.retryCount ?? undefined,
-      simSlot: parsed.data.simSlot ?? null,
-      hintedProviderCode: parsed.data.hintedProviderCode ?? undefined,
+      senderAddress: normalized.senderAddress,
+      body: normalized.body,
+      receivedAt: normalized.receivedAt,
+      capturedAt: normalized.capturedAt,
+      clientEventId: normalized.clientEventId,
+      retryCount: normalized.retryCount,
+      simSlot: normalized.simSlot,
+      hintedProviderCode: normalized.hintedProviderCode,
     });
 
-    markDeviceSynced(db, req.authDevice!.id, parsed.data.pendingEventCount ?? undefined);
+    markDeviceSynced(db, req.authDevice!.id, normalized.pendingEventCount);
 
     res.status(result.status === 'PARSED' ? 201 : 200).json({
       acknowledged: true,
-      clientEventId: parsed.data.clientEventId ?? null,
+      clientEventId: normalized.clientEventId ?? null,
       ...result,
     });
   } catch (err) {
@@ -435,9 +509,11 @@ smsRoutes.post('/events/batch', deviceLimiter, requireDeviceHmac, (req, res) => 
   });
   const parsed = batchSchema.safeParse(req.body);
   if (!parsed.success) {
+    const msg = formatZodErrorMessage(parsed.error);
+    console.warn('[sms/events/batch] 400', msg);
     res.status(400).json({
       error: 'VALIDATION_ERROR',
-      message: formatZodErrorMessage(parsed.error),
+      message: msg,
       details: parsed.error.flatten(),
     });
     return;
@@ -445,28 +521,38 @@ smsRoutes.post('/events/batch', deviceLimiter, requireDeviceHmac, (req, res) => 
 
   const db = getDb();
   const results = parsed.data.events.map((item) => {
+    const normalized = extractNormalizedSmsInput(item);
+    if (normalized.missing.length > 0 || !normalized.receivedAt) {
+      return {
+        acknowledged: false,
+        clientEventId: normalized.clientEventId ?? null,
+        syncStatus: 'FAILED',
+        paymentStatus: 'REVIEW_REQUIRED',
+        error: `VALIDATION_ERROR (missing/invalid: ${normalized.missing.join(', ')})`,
+      };
+    }
     try {
       const outcome = ingestSmsAndEvaluate(db, {
         deviceId: req.authDevice!.id,
         businessId: req.authDevice!.businessId,
-        senderAddress: item.senderAddress,
-        body: item.body,
-        receivedAt: normalizeTimestamp(item.receivedAt)!,
-        capturedAt: normalizeTimestamp(item.capturedAt),
-        clientEventId: item.clientEventId ?? undefined,
-        retryCount: item.retryCount ?? undefined,
-        simSlot: item.simSlot ?? null,
-        hintedProviderCode: item.hintedProviderCode ?? undefined,
+        senderAddress: normalized.senderAddress,
+        body: normalized.body,
+        receivedAt: normalized.receivedAt,
+        capturedAt: normalized.capturedAt,
+        clientEventId: normalized.clientEventId,
+        retryCount: normalized.retryCount,
+        simSlot: normalized.simSlot,
+        hintedProviderCode: normalized.hintedProviderCode,
       });
       return {
         acknowledged: true,
-        clientEventId: item.clientEventId ?? null,
+        clientEventId: normalized.clientEventId ?? null,
         ...outcome,
       };
     } catch (err) {
       return {
         acknowledged: false,
-        clientEventId: item.clientEventId ?? null,
+        clientEventId: normalized.clientEventId ?? null,
         syncStatus: 'FAILED',
         paymentStatus: 'REVIEW_REQUIRED',
         error: err instanceof Error ? err.message : 'SMS_INGESTION_ERROR',

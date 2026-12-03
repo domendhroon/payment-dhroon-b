@@ -185,7 +185,7 @@ function seedSystemCatalog(db: DbInstance): void {
           name: 'bkash_payment_received',
           txType: 'PAYMENT_RECEIVED',
           pattern:
-            'You have received payment Tk\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}).*?TrxID\\s*([A-Z0-9]{6,20})',
+            'You have received payment (?:of\\s*)?Tk\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}).*?TrxID\\s*([A-Z0-9]{6,20})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
       ],

@@ -7,7 +7,7 @@ This guide explains how administrators issue an **Android Pairing Token** and ho
 ## 1. Workflow Overview
 
 ```
-1. Admin issues 15-min single-use Pairing Token (POST /api/v1/admin/devices/pairing-token)
+1. Admin issues a Pairing Token (POST /api/v1/admin/devices/pairing-token; valid until deleted)
 2. Android App exchanges Pairing Token for deviceId + one-time hmacSecret (POST /api/v1/devices/enroll)
 3. Device starts in PENDING_APPROVAL until Admin approves it (POST /api/v1/admin/devices/:id/approve)
 4. Approved device polls config (GET /api/v1/devices/config), sends heartbeats, and uploads SMS events
@@ -19,7 +19,7 @@ This guide explains how administrators issue an **Android Pairing Token** and ho
 
 ## 2. Step 1 — Issue Pairing Token (Admin Console or API)
 
-From the Operations Console (**Devices & API -> Issue Android Pairing Token**) or via REST API:
+From the Operations Console (**Android Phones & API -> Pair an Android Phone**) or via REST API:
 
 ```bash
 curl -X POST https://payment.dhroon.xyz/api/v1/admin/devices/pairing-token \
@@ -36,11 +36,12 @@ curl -X POST https://payment.dhroon.xyz/api/v1/admin/devices/pairing-token \
 {
   "pairingTokenId": "ptok_1234abcd",
   "pairingToken": "plpair_9f82c1d0...",
-  "expiresAt": "2026-12-01T16:42:00.000Z",
+  "expiresAt": null,
+  "neverExpires": true,
   "businessId": "biz_xxxxxxxx"
 }
 ```
-- Tokens expire in **15 minutes** and are single-use.
+- Pairing tokens remain valid until an administrator deletes them (`DELETE /api/v1/admin/devices/pairing-tokens/:id`).
 
 ---
 

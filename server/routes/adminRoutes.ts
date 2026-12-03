@@ -20,6 +20,7 @@ import {
 } from '../services/verificationEngine.js';
 import { dispatchWebhookDelivery, enqueueWebhookEvent } from '../services/webhookService.js';
 import {
+  decryptSecret,
   encryptSecret,
   generateId,
   generateRandomToken,
@@ -573,6 +574,26 @@ adminRoutes.post('/devices/check-offline', requirePermission('device:manage'), (
   res.json({ evaluatedAt: new Date().toISOString(), offlineAlertsTriggered: triggered });
 });
 
+adminRoutes.get('/devices/pairing-tokens', requirePermission('device:manage'), (req, res) => {
+  const db = getDb();
+  const scope = getTenantWhereClause(req, res, 't.business_id');
+  if (!scope.ok) return;
+
+  const pairingTokens = db
+    .prepare(
+      `SELECT t.id, t.business_id, b.name as business_name, t.label,
+              t.created_at, t.used_at, t.used_by_device_id, d.device_name as used_by_device_name
+       FROM device_pairing_tokens t
+       JOIN businesses b ON b.id = t.business_id
+       LEFT JOIN android_devices d ON d.id = t.used_by_device_id
+       WHERE ${scope.sql}
+       ORDER BY t.created_at DESC`
+    )
+    .all(...scope.params);
+
+  res.json({ pairingTokens });
+});
+
 adminRoutes.post('/devices/pairing-token', requirePermission('device:manage'), (req, res) => {
   const schema = z.object({
     businessId: z.string().min(2),
@@ -590,7 +611,8 @@ adminRoutes.post('/devices/pairing-token', requirePermission('device:manage'), (
   const db = getDb();
   const rawToken = `plpair_${generateRandomToken(16)}`;
   const id = generateId('ptok');
-  const expiresAt = new Date(Date.now() + env.pairingTokenTtlMs).toISOString();
+  // Valid until explicitly deleted by an administrator
+  const expiresAt = '9999-12-31T23:59:59.000Z';
 
   db.prepare(
     `INSERT INTO device_pairing_tokens (id, business_id, token_hash, label, created_by, expires_at)
@@ -604,15 +626,45 @@ adminRoutes.post('/devices/pairing-token', requirePermission('device:manage'), (
     action: 'DEVICE_PAIRING_TOKEN_ISSUED',
     resourceType: 'PAIRING_TOKEN',
     resourceId: id,
-    newState: { label: parsed.data.label, expiresAt },
+    newState: { label: parsed.data.label, neverExpires: true },
   });
 
   res.status(201).json({
     pairingTokenId: id,
     pairingToken: rawToken,
-    expiresAt,
+    expiresAt: null,
+    neverExpires: true,
     businessId: parsed.data.businessId,
   });
+});
+
+adminRoutes.delete('/devices/pairing-tokens/:id', requirePermission('device:manage'), (req, res) => {
+  const db = getDb();
+  const tokenRow = db
+    .prepare('SELECT id, business_id, label FROM device_pairing_tokens WHERE id = ?')
+    .get(req.params.id) as { id: string; business_id: string; label: string } | undefined;
+
+  if (!tokenRow) {
+    res.status(404).json({ error: 'NOT_FOUND', message: 'Pairing code not found' });
+    return;
+  }
+
+  const access = enforceBusinessAccess(req, res, tokenRow.business_id);
+  if (!access.allowed) return;
+
+  db.prepare('DELETE FROM device_pairing_tokens WHERE id = ?').run(tokenRow.id);
+
+  writeAuditLog(db, {
+    businessId: tokenRow.business_id,
+    actorType: 'USER',
+    actorId: req.authUser!.id,
+    action: 'DEVICE_PAIRING_TOKEN_DELETED',
+    resourceType: 'PAIRING_TOKEN',
+    resourceId: tokenRow.id,
+    previousState: { label: tokenRow.label },
+  });
+
+  res.json({ ok: true, deletedId: tokenRow.id });
 });
 
 adminRoutes.post('/devices/:id/approve', requirePermission('device:manage'), (req, res) => {
@@ -1025,6 +1077,77 @@ adminRoutes.get('/transactions', requirePermission('transaction:read'), (req, re
     .all(...params);
 
   res.json({ transactions });
+});
+
+adminRoutes.get('/sms-events', requirePermission('transaction:read'), (req, res) => {
+  const db = getDb();
+  const scope = getTenantWhereClause(req, res, 'se.business_id');
+  if (!scope.ok) return;
+
+  const filters: string[] = [scope.sql];
+  const params: string[] = [...scope.params];
+
+  if (req.query.status) {
+    filters.push('se.status = ?');
+    params.push(String(req.query.status).toUpperCase());
+  }
+  if (req.query.deviceId) {
+    filters.push('se.device_id = ?');
+    params.push(String(req.query.deviceId));
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT se.id, se.device_id, se.business_id, se.provider_id, se.receiving_account_id,
+              se.client_event_id, se.sender_address, se.raw_body_enc, se.parsed_json,
+              se.received_at, se.captured_at, se.ingested_at, se.status, se.sync_status,
+              se.is_delayed, se.retry_count, se.created_at,
+              d.device_name, d.device_uid, b.name as business_name,
+              p.code as provider_code, p.name as provider_name,
+              ra.account_number as receiving_account_number
+       FROM sms_events se
+       JOIN android_devices d ON d.id = se.device_id
+       JOIN businesses b ON b.id = se.business_id
+       LEFT JOIN payment_providers p ON p.id = se.provider_id
+       LEFT JOIN receiving_accounts ra ON ra.id = se.receiving_account_id
+       WHERE ${filters.join(' AND ')}
+       ORDER BY se.created_at DESC LIMIT 100`
+    )
+    .all(...params) as Array<Record<string, unknown>>;
+
+  const smsEvents = rows.map((row) => {
+    const { raw_body_enc, parsed_json, ...rest } = row;
+    let parsed: Record<string, unknown> | null = null;
+    if (typeof parsed_json === 'string' && parsed_json) {
+      try {
+        parsed = JSON.parse(parsed_json) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+    }
+
+    let smsPreview: string | null = null;
+    if (typeof raw_body_enc === 'string' && raw_body_enc) {
+      try {
+        const plain = decryptSecret(raw_body_enc).trim();
+        if (/\b(otp|pin|verification\s*code|passcode)\b/i.test(plain)) {
+          smsPreview = '[Redacted: possible OTP/PIN message]';
+        } else {
+          smsPreview = plain.length > 240 ? `${plain.slice(0, 240)}...` : plain;
+        }
+      } catch {
+        smsPreview = null;
+      }
+    }
+
+    return {
+      ...rest,
+      parsed,
+      sms_preview: smsPreview,
+    };
+  });
+
+  res.json({ smsEvents });
 });
 
 adminRoutes.post('/transactions/:id/adjust', requirePermission('transaction:adjust'), (req, res) => {

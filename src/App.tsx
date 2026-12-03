@@ -68,6 +68,7 @@ const STATUS_LABELS: Record<string, string> = {
   DELIVERED: 'Delivered',
   RESOLVED: 'Resolved',
   VERIFIED: 'Verified',
+  PARSED: 'Parsed',
   INCOMING: 'Received',
   OUTGOING: 'Sent Out',
   MANUAL_VERIFICATION_PENDING: 'Needs Review',
@@ -77,6 +78,7 @@ const STATUS_LABELS: Record<string, string> = {
   PENDING_APPROVAL: 'Needs Approval',
   UNPAID: 'Unpaid',
   UNVERIFIED: 'Pending Check',
+  UNPARSED: 'Unrecognized SMS',
   OVERPAID: 'Overpaid',
   OPEN: 'Open',
   MEDIUM: 'Medium',
@@ -110,6 +112,7 @@ function StatusLabel({ status }: { status: string }) {
     status === 'SUCCESSFUL' ||
     status === 'ONLINE' ||
     status === 'SYNCED' ||
+    status === 'PARSED' ||
     status === 'ACTIVE' ||
     status === 'AUTO_VERIFIED' ||
     status === 'MANUAL_VERIFIED' ||
@@ -125,6 +128,7 @@ function StatusLabel({ status }: { status: string }) {
         status === 'OVERPAID' ||
         status === 'AUTO_VERIFICATION_PENDING' ||
         status === 'UNVERIFIED' ||
+        status === 'UNPARSED' ||
         status === 'OPEN' ||
         status === 'MEDIUM'
       ? 'text-amber-700'
@@ -197,6 +201,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<Array<Record<string, unknown>>>([]);
   const [invoices, setInvoices] = useState<Array<Record<string, unknown>>>([]);
   const [transactions, setTransactions] = useState<Array<Record<string, unknown>>>([]);
+  const [smsEvents, setSmsEvents] = useState<Array<Record<string, unknown>>>([]);
   const [pendingVerifications, setPendingVerifications] = useState<Array<Record<string, unknown>>>([]);
   const [devices, setDevices] = useState<Array<Record<string, unknown>>>([]);
   const [integrations, setIntegrations] = useState<Array<Record<string, unknown>>>([]);
@@ -223,6 +228,7 @@ export default function App() {
   const [pairBizId, setPairBizId] = useState('');
   const [pairLabel, setPairLabel] = useState('');
   const [issuedPairingToken, setIssuedPairingToken] = useState<string | null>(null);
+  const [pairingTokens, setPairingTokens] = useState<Array<Record<string, unknown>>>([]);
 
   const [intBizId, setIntBizId] = useState('');
   const [intName, setIntName] = useState('');
@@ -271,8 +277,10 @@ export default function App() {
         accRes,
         invRes,
         txRes,
+        smsRes,
         verRes,
         devRes,
+        pairTokRes,
         intRes,
         delRes,
         alertRes,
@@ -285,8 +293,10 @@ export default function App() {
         apiFetch<{ accounts: Array<Record<string, unknown>> }>(`/api/v1/admin/accounts${bizQuery}`, { token }).catch(() => ({ accounts: [] })),
         apiFetch<{ invoices: Array<Record<string, unknown>> }>(`/api/v1/admin/invoices${bizQuery}`, { token }).catch(() => ({ invoices: [] })),
         apiFetch<{ transactions: Array<Record<string, unknown>> }>(`/api/v1/admin/transactions${bizQuery}`, { token }).catch(() => ({ transactions: [] })),
+        apiFetch<{ smsEvents: Array<Record<string, unknown>> }>(`/api/v1/admin/sms-events${bizQuery}`, { token }).catch(() => ({ smsEvents: [] })),
         apiFetch<{ pendingVerifications: Array<Record<string, unknown>> }>(`/api/v1/admin/verifications/pending${bizQuery}`, { token }).catch(() => ({ pendingVerifications: [] })),
         apiFetch<{ devices: Array<Record<string, unknown>> }>(`/api/v1/admin/devices${bizQuery}`, { token }).catch(() => ({ devices: [] })),
+        apiFetch<{ pairingTokens: Array<Record<string, unknown>> }>(`/api/v1/admin/devices/pairing-tokens${bizQuery}`, { token }).catch(() => ({ pairingTokens: [] })),
         apiFetch<{ integrations: Array<Record<string, unknown>> }>(`/api/v1/admin/integrations${bizQuery}`, { token }).catch(() => ({ integrations: [] })),
         apiFetch<{ deliveries: Array<Record<string, unknown>> }>(`/api/v1/admin/webhooks/deliveries${bizQuery}`, { token }).catch(() => ({ deliveries: [] })),
         apiFetch<{ alerts: Array<Record<string, unknown>> }>(`/api/v1/admin/security/alerts${bizQuery}`, { token }).catch(() => ({ alerts: [] })),
@@ -300,8 +310,10 @@ export default function App() {
       setAccounts(accRes.accounts);
       setInvoices(invRes.invoices);
       setTransactions(txRes.transactions);
+      setSmsEvents(smsRes.smsEvents);
       setPendingVerifications(verRes.pendingVerifications);
       setDevices(devRes.devices);
+      setPairingTokens(pairTokRes.pairingTokens);
       setIntegrations(intRes.integrations);
       setDeliveries(delRes.deliveries);
       setAlerts(alertRes.alerts);
@@ -432,9 +444,24 @@ export default function App() {
       });
       setIssuedPairingToken(res.pairingToken);
       setPairLabel('');
-      setFeedback({ type: 'ok', text: 'Pairing code created (valid for 15 minutes).' });
+      setFeedback({ type: 'ok', text: 'Pairing code created. It stays valid until you delete it.' });
+      await loadWorkspace();
     } catch (err) {
       handleApiError(err, 'Could not create pairing code');
+    }
+  }
+
+  async function handleDeletePairingToken(tokenId: string) {
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/v1/admin/devices/pairing-tokens/${tokenId}`, {
+        method: 'DELETE',
+        token,
+      });
+      setFeedback({ type: 'ok', text: 'Pairing code deleted.' });
+      await loadWorkspace();
+    } catch (err) {
+      handleApiError(err, 'Could not delete pairing code');
     }
   }
 
@@ -1275,15 +1302,33 @@ export default function App() {
                 )}
               </form>
 
+              {transactions.length === 0 && smsEvents.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+                  <div>
+                    <span className="font-semibold">
+                      {smsEvents.length} SMS event(s) synced from your Android phone
+                    </span>{' '}
+                    — check the Synced Android SMS Logs below to see if any message needs a Verified Receiving Number in Shops &amp; Numbers or did not match a payment format.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => selectTab('tenants')}
+                    className="px-3 py-1.5 font-medium bg-white border border-amber-300 rounded-lg hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Check Shops &amp; Numbers
+                  </button>
+                </div>
+              )}
+
               <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
                 <div className="px-5 py-3.5 border-b border-slate-200">
-                  <h3 className="text-sm font-semibold text-slate-900">Received Payment Messages & Transactions</h3>
+                  <h3 className="text-sm font-semibold text-slate-900">Received Payment Messages &amp; Transactions</h3>
                 </div>
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50/50">
                       <th className="py-2.5 px-4 font-medium">Transaction ID</th>
-                      <th className="py-2.5 px-4 font-medium">Method & Receiving Number</th>
+                      <th className="py-2.5 px-4 font-medium">Method &amp; Receiving Number</th>
                       <th className="py-2.5 px-4 font-medium">Customer Number</th>
                       <th className="py-2.5 px-4 font-medium text-right">Amount</th>
                       <th className="py-2.5 px-4 font-medium">Type</th>
@@ -1294,7 +1339,7 @@ export default function App() {
                     {transactions.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="py-8 text-center text-slate-500">
-                          No transactions recorded yet. Incoming payment SMS messages from your Android phone will appear here.
+                          No matched payment transactions yet. Parsed incoming SMS messages with an active receiving number will appear here.
                         </td>
                       </tr>
                     ) : (
@@ -1320,6 +1365,93 @@ export default function App() {
                           </td>
                         </tr>
                       ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+                <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">Synced Android SMS Logs</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Every raw SMS received from paired Android phones, including unrecognized messages or missing receiving numbers.
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono text-slate-500">{smsEvents.length} recent</span>
+                </div>
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50/50">
+                      <th className="py-2.5 px-4 font-medium">Received</th>
+                      <th className="py-2.5 px-4 font-medium">Phone &amp; Shop</th>
+                      <th className="py-2.5 px-4 font-medium">Sender</th>
+                      <th className="py-2.5 px-4 font-medium">Message &amp; Details</th>
+                      <th className="py-2.5 px-4 font-medium">Status</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {smsEvents.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-slate-500">
+                          No raw SMS events synced from any Android phone yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      smsEvents.map((ev) => {
+                        const parsed = (ev.parsed as Record<string, unknown> | null) || null;
+                        const errNote = parsed?.error ? String(parsed.error) : null;
+                        const summaryBits: string[] = [];
+                        if (parsed?.providerCode) summaryBits.push(String(parsed.providerCode));
+                        if (parsed?.amountMinor != null) {
+                          summaryBits.push(
+                            formatMinor(Number(parsed.amountMinor), String(parsed.currency || 'BDT'))
+                          );
+                        }
+                        if (parsed?.externalTxId) summaryBits.push(`TxID ${String(parsed.externalTxId)}`);
+                        return (
+                          <tr key={String(ev.id)} className="hover:bg-slate-50 align-top">
+                            <td className="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">
+                              {formatShortTime(ev.received_at || ev.ingested_at)}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
+                              <div className="font-medium text-slate-900">{String(ev.device_name || '-')}</div>
+                              <div className="text-slate-500">{String(ev.business_name || '-')}</div>
+                            </td>
+                            <td className="py-2.5 px-4 font-mono text-slate-700 whitespace-nowrap">
+                              {String(ev.sender_address || '-')}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-700 max-w-md">
+                              <div className="font-mono text-slate-800 break-words">
+                                {ev.sms_preview ? String(ev.sms_preview) : '-'}
+                              </div>
+                              {summaryBits.length > 0 && (
+                                <div className="mt-1 text-slate-500">{summaryBits.join(' · ')}</div>
+                              )}
+                              {errNote && <div className="mt-1 font-medium text-red-700">{errNote}</div>}
+                            </td>
+                            <td className="py-2.5 px-4 whitespace-nowrap">
+                              <StatusLabel status={String(ev.status)} />
+                            </td>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              {Boolean(ev.sms_preview) && !String(ev.sms_preview).startsWith('[Redacted') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSmsTestSender(String(ev.sender_address || ''));
+                                    setSmsTestBody(String(ev.sms_preview || ''));
+                                    setSmsTestResult(null);
+                                  }}
+                                  className="text-slate-700 font-medium hover:underline cursor-pointer"
+                                >
+                                  Load in Reader
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1519,7 +1651,7 @@ export default function App() {
                         <span>Pair an Android Phone</span>
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Create a 15-minute pairing code to link an Android SMS reader phone.
+                        Create a pairing code to link an Android SMS reader phone. It stays valid until you delete it.
                       </p>
                     </div>
                     <button
@@ -1560,8 +1692,48 @@ export default function App() {
                     </button>
                   </div>
                   {issuedPairingToken && (
-                    <div className="text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg p-3 break-all">
-                      Pairing Code (valid 15m): {issuedPairingToken}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg p-3 break-all">
+                      <span>Pairing Code (valid until deleted): {issuedPairingToken}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(issuedPairingToken);
+                          setFeedback({ type: 'ok', text: 'Pairing code copied.' });
+                        }}
+                        className="px-2.5 py-1 font-sans text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 shrink-0 cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  )}
+                  {pairingTokens.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 space-y-2">
+                      <div className="text-xs font-medium text-slate-700">Active Pairing Codes</div>
+                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+                        {pairingTokens.map((pt) => (
+                          <div
+                            key={String(pt.id)}
+                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs bg-slate-50/50"
+                          >
+                            <div className="space-x-2">
+                              <span className="font-medium text-slate-900">{String(pt.label)}</span>
+                              <span className="text-slate-500">({String(pt.business_name)})</span>
+                              <span className="text-slate-500">
+                                {pt.used_at
+                                  ? `• Used${pt.used_by_device_name ? ` by ${String(pt.used_by_device_name)}` : ''}`
+                                  : '• Valid until deleted'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePairingToken(String(pt.id))}
+                              className="text-red-700 font-medium hover:underline shrink-0 cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </form>

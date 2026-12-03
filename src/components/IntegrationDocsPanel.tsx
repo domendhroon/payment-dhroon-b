@@ -52,7 +52,7 @@ export function IntegrationDocsPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const origin = 'https://payment.dhroon.xyz';
 
-  const pairingTokenValue = issuedPairingToken || 'plpair_YOUR_15MIN_PAIRING_TOKEN';
+  const pairingTokenValue = issuedPairingToken || 'plpair_YOUR_PAIRING_TOKEN';
   const apiKeyValue = issuedIntegrationCreds?.apiKey || 'pl_live_YOUR_API_KEY';
   const webhookSecretValue = issuedIntegrationCreds?.webhookSecret || 'whsec_YOUR_WEBHOOK_SECRET';
 
@@ -87,7 +87,7 @@ export function IntegrationDocsPanel({
 Base URL: ${origin}
 
 ## Step 1 — Issue a Pairing Token
-Generate a 15-minute single-use token from the Operations Console (**Devices & API -> Issue Android Pairing Token**) or \`POST /api/v1/admin/devices/pairing-token\`.
+Generate a pairing token from the Operations Console (**Devices & API -> Pair an Android Phone**) or \`POST /api/v1/admin/devices/pairing-token\`. It stays valid until an administrator deletes it.
 
 ## Step 2 — Initial Device Registration (\`POST /api/v1/devices/enroll\`)
 Exchange the \`pairingToken\` for \`deviceId\` and your one-time \`hmacSecret\` (store securely in Android Keystore):
@@ -355,7 +355,7 @@ export function verifyDhroonWebhook(
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Android Pairing Documentation</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Follow these steps in order to exchange a 15-minute pairing token, store the device HMAC secret, obtain approval, and transmit periodic heartbeats and SMS events to <span className="font-mono text-slate-700">{origin}</span>.
+              Follow these steps in order to exchange a pairing token (valid until deleted by admin), store the device HMAC secret, obtain approval, and transmit periodic heartbeats and SMS events to <span className="font-mono text-slate-700">{origin}</span>.
             </p>
           </div>
 
@@ -363,7 +363,7 @@ export function verifyDhroonWebhook(
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
               <div className="font-semibold text-slate-900">01. Issue Token</div>
               <p className="text-slate-600 leading-relaxed">
-                Generate a single-use 15-minute <span className="font-mono">plpair_</span> token in the form above.
+                Generate a <span className="font-mono">plpair_</span> token in the form above (valid until deleted).
               </p>
             </div>
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
