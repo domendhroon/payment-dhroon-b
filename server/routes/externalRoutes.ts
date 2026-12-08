@@ -5,6 +5,7 @@ import { requireIntegrationApiKey } from '../middleware/auth.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
 import { writeAuditLog } from '../services/auditService.js';
 import { createInvoice, submitPaymentAttempt } from '../services/verificationEngine.js';
+import { buildCheckoutUrls } from './checkoutRoutes.js';
 import {
   encryptSecret,
   generateRandomToken,
@@ -66,9 +67,17 @@ externalRoutes.post('/invoices', (req, res) => {
       actorId: req.authIntegration!.id,
     });
 
+    const urls = buildCheckoutUrls(
+      String(result.invoice.invoice_ref),
+      req.get('host'),
+      req.protocol
+    );
+
     res.status(result.idempotentReplay ? 200 : 201).json({
       idempotentReplay: result.idempotentReplay,
       invoice: result.invoice,
+      checkoutPath: urls.checkoutPath,
+      checkoutUrl: urls.checkoutUrl,
     });
   } catch (err) {
     res.status(400).json({

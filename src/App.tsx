@@ -7,7 +7,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
+  ExternalLink,
   FileText,
+  Globe,
   KeyRound,
   LogOut,
   Menu,
@@ -19,9 +22,27 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AuthGate, AuthUser } from './components/AuthGate';
+import { HostedCheckoutPage } from './components/HostedCheckoutPage';
 import { IntegrationApiDocsModal } from './components/IntegrationApiDocsModal';
 import { DocSection, IntegrationDocsPanel } from './components/IntegrationDocsPanel';
+import { WebsiteCheckoutDemo } from './components/WebsiteCheckoutDemo';
 import { ApiError, apiFetch, formatMinor } from './lib/api';
+
+function parseCheckoutRoute(): { invoiceRef: string | null; returnUrl: string | null; isDemo: boolean } {
+  if (typeof window === 'undefined') return { invoiceRef: null, returnUrl: null, isDemo: false };
+  const params = new URLSearchParams(window.location.search);
+  const returnUrl = params.get('returnUrl');
+  const queryPay = params.get('pay')?.trim();
+  const pathMatch = window.location.pathname.match(/^\/pay\/([^/]+)\/?$/i);
+  if (pathMatch && pathMatch[1]) {
+    return { invoiceRef: decodeURIComponent(pathMatch[1]), returnUrl, isDemo: false };
+  }
+  if (queryPay) {
+    return { invoiceRef: queryPay, returnUrl, isDemo: false };
+  }
+  const isDemoPath = /^\/demo\/?$/i.test(window.location.pathname) || params.has('demo');
+  return { invoiceRef: null, returnUrl, isDemo: isDemoPath };
+}
 
 type NavTab =
   | 'overview'
@@ -30,7 +51,8 @@ type NavTab =
   | 'transactions'
   | 'tenants'
   | 'devices'
-  | 'security';
+  | 'security'
+  | 'demo';
 
 interface DashboardStats {
   invoices: {
@@ -89,6 +111,7 @@ const STATUS_LABELS: Record<string, string> = {
   FAILED: 'Failed',
   DEAD_LETTER: 'Failed',
   REVOKED: 'Disabled',
+  DISABLED: 'Disabled',
   EXPIRED: 'Expired',
   CRITICAL: 'Critical',
   HIGH: 'High Risk',
@@ -137,6 +160,7 @@ function StatusLabel({ status }: { status: string }) {
         status === 'OFFLINE' ||
         status === 'FAILED' ||
         status === 'REVOKED' ||
+        status === 'DISABLED' ||
         status === 'EXPIRED' ||
         status === 'CRITICAL' ||
         status === 'HIGH' ||
@@ -175,6 +199,12 @@ function formatShortTime(value: unknown): string {
 }
 
 export default function App() {
+  const [checkoutRoute, setCheckoutRoute] = useState<{
+    invoiceRef: string | null;
+    returnUrl: string | null;
+    isDemo: boolean;
+  }>(() => parseCheckoutRoute());
+
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [tab, setTab] = useState<NavTab>('overview');
@@ -183,6 +213,38 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCheckoutRoute(parseCheckoutRoute());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  function openHostedCheckout(invoiceRef: string) {
+    const nextPath = `/pay/${encodeURIComponent(invoiceRef)}`;
+    window.history.pushState({}, '', nextPath);
+    setCheckoutRoute({ invoiceRef, returnUrl: null, isDemo: false });
+  }
+
+  function closeHostedCheckout() {
+    window.history.pushState({}, '', '/');
+    setCheckoutRoute({ invoiceRef: null, returnUrl: null, isDemo: false });
+    if (token) {
+      loadWorkspace();
+    }
+  }
+
+  function openPublicDemo() {
+    window.history.pushState({}, '', '/demo');
+    setCheckoutRoute({ invoiceRef: null, returnUrl: null, isDemo: true });
+  }
+
+  function closePublicDemo() {
+    window.history.pushState({}, '', '/');
+    setCheckoutRoute({ invoiceRef: null, returnUrl: null, isDemo: false });
+  }
 
   const handleApiError = useCallback((err: unknown, fallback: string) => {
     if (err instanceof ApiError && err.status === 401) {
@@ -218,17 +280,29 @@ export default function App() {
   const [accNumber, setAccNumber] = useState('');
   const [accHolder, setAccHolder] = useState('');
   const [accType, setAccType] = useState('MERCHANT');
+  const [accDeviceId, setAccDeviceId] = useState('');
+  const [accSimSlot, setAccSimSlot] = useState('');
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+  const [editAccNumber, setEditAccNumber] = useState('');
+  const [editAccHolder, setEditAccHolder] = useState('');
+  const [editAccType, setEditAccType] = useState('MERCHANT');
+  const [editAccDeviceId, setEditAccDeviceId] = useState('');
+  const [editAccSimSlot, setEditAccSimSlot] = useState('');
+  const [confirmDeleteAccId, setConfirmDeleteAccId] = useState<string | null>(null);
+  const [savingAccountId, setSavingAccountId] = useState<string | null>(null);
 
   const [invBizId, setInvBizId] = useState('');
   const [invRef, setInvRef] = useState('');
   const [invAmountBdt, setInvAmountBdt] = useState('500');
-  const [invProvider, setInvProvider] = useState('BKASH');
+  const [invProvider, setInvProvider] = useState('');
   const [invChannel, setInvChannel] = useState<'MFS_TRANSFER' | 'BANK_TRANSFER' | 'COD'>('MFS_TRANSFER');
 
   const [pairBizId, setPairBizId] = useState('');
   const [pairLabel, setPairLabel] = useState('');
   const [issuedPairingToken, setIssuedPairingToken] = useState<string | null>(null);
   const [pairingTokens, setPairingTokens] = useState<Array<Record<string, unknown>>>([]);
+  const [confirmDeleteDeviceId, setConfirmDeleteDeviceId] = useState<string | null>(null);
+  const [deletingDeviceId, setDeletingDeviceId] = useState<string | null>(null);
 
   const [intBizId, setIntBizId] = useState('');
   const [intName, setIntName] = useState('');
@@ -245,8 +319,8 @@ export default function App() {
   const [smsTestResult, setSmsTestResult] = useState<Record<string, unknown> | null>(null);
 
   const [reviewReasons, setReviewReasons] = useState<Record<string, string>>({});
-  const [activeDoc, setActiveDoc] = useState<DocSection>('android');
-  const [showDeveloperDocs, setShowDeveloperDocs] = useState(false);
+  const [activeDoc, setActiveDoc] = useState<DocSection>('external');
+  const [showDeveloperDocs, setShowDeveloperDocs] = useState(true);
   const [integrationApiModalOpen, setIntegrationApiModalOpen] = useState(false);
 
   function selectTab(nextTab: NavTab) {
@@ -377,14 +451,98 @@ export default function App() {
           accountNumber: accNumber,
           accountHolderName: accHolder,
           accountType: accType,
+          deviceId: accDeviceId || null,
+          simSlot: accSimSlot !== '' ? Number(accSimSlot) : null,
         },
       });
       setAccNumber('');
       setAccHolder('');
+      setAccDeviceId('');
+      setAccSimSlot('');
       setFeedback({ type: 'ok', text: 'Receiving number saved.' });
       await loadWorkspace();
     } catch (err) {
       handleApiError(err, 'Could not save receiving number');
+    }
+  }
+
+  function startEditAccount(acc: Record<string, unknown>) {
+    setConfirmDeleteAccId(null);
+    setEditingAccountId(String(acc.id));
+    setEditAccNumber(String(acc.account_number || ''));
+    setEditAccHolder(String(acc.account_holder_name || ''));
+    setEditAccType(String(acc.account_type || 'MERCHANT'));
+    setEditAccDeviceId(acc.device_id ? String(acc.device_id) : '');
+    setEditAccSimSlot(acc.sim_slot !== null && acc.sim_slot !== undefined ? String(acc.sim_slot) : '');
+  }
+
+  async function handleSaveAccountEdit(accountId: string) {
+    setFeedback(null);
+    setSavingAccountId(accountId);
+    try {
+      await apiFetch(`/api/v1/admin/accounts/${encodeURIComponent(accountId)}`, {
+        method: 'PATCH',
+        token,
+        body: {
+          accountNumber: editAccNumber,
+          accountHolderName: editAccHolder,
+          accountType: editAccType,
+          deviceId: editAccDeviceId || null,
+          simSlot: editAccSimSlot !== '' ? Number(editAccSimSlot) : null,
+        },
+      });
+      setEditingAccountId(null);
+      setFeedback({ type: 'ok', text: 'Receiving number updated.' });
+      await loadWorkspace();
+    } catch (err) {
+      handleApiError(err, 'Could not update receiving number');
+    } finally {
+      setSavingAccountId(null);
+    }
+  }
+
+  async function handleToggleAccountActive(acc: Record<string, unknown>) {
+    const accountId = String(acc.id);
+    const nextActive = !Boolean(acc.is_active);
+    setFeedback(null);
+    setSavingAccountId(accountId);
+    try {
+      await apiFetch(`/api/v1/admin/accounts/${encodeURIComponent(accountId)}`, {
+        method: 'PATCH',
+        token,
+        body: { isActive: nextActive },
+      });
+      setConfirmDeleteAccId(null);
+      setFeedback({
+        type: 'ok',
+        text: nextActive ? 'Receiving number enabled.' : 'Receiving number disabled.',
+      });
+      await loadWorkspace();
+    } catch (err) {
+      handleApiError(err, 'Could not change receiving number status');
+    } finally {
+      setSavingAccountId(null);
+    }
+  }
+
+  async function handleDeleteAccount(accountId: string) {
+    setFeedback(null);
+    setSavingAccountId(accountId);
+    try {
+      await apiFetch(`/api/v1/admin/accounts/${encodeURIComponent(accountId)}`, {
+        method: 'DELETE',
+        token,
+      });
+      setConfirmDeleteAccId(null);
+      if (editingAccountId === accountId) {
+        setEditingAccountId(null);
+      }
+      setFeedback({ type: 'ok', text: 'Receiving number deleted.' });
+      await loadWorkspace();
+    } catch (err) {
+      handleApiError(err, 'Could not delete receiving number');
+    } finally {
+      setSavingAccountId(null);
     }
   }
 
@@ -400,7 +558,7 @@ export default function App() {
           businessId: invBizId,
           businessRef: invRef,
           expectedAmountMinor: minor,
-          providerCode: invChannel === 'COD' ? undefined : invProvider,
+          providerCode: invChannel === 'COD' || !invProvider ? undefined : invProvider,
           paymentChannel: invChannel,
         },
       });
@@ -477,6 +635,24 @@ export default function App() {
       await loadWorkspace();
     } catch (err) {
       handleApiError(err, 'Could not update phone');
+    }
+  }
+
+  async function handleDeleteDevice(deviceId: string) {
+    setFeedback(null);
+    setDeletingDeviceId(deviceId);
+    try {
+      await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(deviceId)}`, {
+        method: 'DELETE',
+        token,
+      });
+      setConfirmDeleteDeviceId(null);
+      setFeedback({ type: 'ok', text: 'Android phone deleted.' });
+      await loadWorkspace();
+    } catch (err) {
+      handleApiError(err, 'Could not delete phone');
+    } finally {
+      setDeletingDeviceId(null);
     }
   }
 
@@ -559,13 +735,39 @@ export default function App() {
     }
   }
 
+  if (checkoutRoute.invoiceRef) {
+    return (
+      <HostedCheckoutPage
+        invoiceRef={checkoutRoute.invoiceRef}
+        returnUrl={checkoutRoute.returnUrl}
+        onExit={token ? closeHostedCheckout : undefined}
+      />
+    );
+  }
+
+  if (checkoutRoute.isDemo && (!token || !user)) {
+    return (
+      <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6">
+        <div className="max-w-6xl mx-auto">
+          <WebsiteCheckoutDemo onExitDemo={closePublicDemo} />
+        </div>
+      </div>
+    );
+  }
+
   if (!token || !user) {
     return (
       <AuthGate
         notice={sessionNotice}
+        onOpenDemo={openPublicDemo}
         onAuthenticated={(newToken, authUser) => {
           setSessionNotice(null);
           setFeedback(null);
+          if (checkoutRoute.isDemo) {
+            setTab('demo');
+            window.history.pushState({}, '', '/');
+            setCheckoutRoute({ invoiceRef: null, returnUrl: null, isDemo: false });
+          }
           setToken(newToken);
           setUser(authUser);
         }}
@@ -575,14 +777,26 @@ export default function App() {
 
   const pendingCount = stats?.invoices.manual_pending_invoices ?? pendingVerifications.length;
   const openAlertCount = stats?.alerts.open_alerts ?? 0;
+  const totalPhonesCount = devices.length;
+  const onlinePhonesCount = devices.filter((d) =>
+    Boolean((d.reliability as Record<string, unknown> | undefined)?.isOnline)
+  ).length;
+  const offlinePhonesCount = devices.filter(
+    (d) =>
+      String(d.status) === 'ACTIVE' &&
+      !Boolean((d.reliability as Record<string, unknown> | undefined)?.isOnline)
+  ).length;
+  const pendingPhonesCount = devices.filter((d) => String(d.status) === 'PENDING_APPROVAL').length;
+  const revokedPhonesCount = devices.filter((d) => String(d.status) === 'REVOKED').length;
 
-  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; count?: number }> = [
+  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; count?: number; neutralCount?: boolean }> = [
     { id: 'overview', label: 'Overview', icon: <Activity className="w-4 h-4 shrink-0" /> },
     { id: 'verifications', label: 'Needs Review', icon: <CheckCircle2 className="w-4 h-4 shrink-0" />, count: pendingCount },
     { id: 'invoices', label: 'Payment Requests', icon: <FileText className="w-4 h-4 shrink-0" /> },
+    { id: 'demo', label: 'Website Demo', icon: <Globe className="w-4 h-4 shrink-0" /> },
     { id: 'transactions', label: 'Received SMS & Txns', icon: <Wallet className="w-4 h-4 shrink-0" /> },
     { id: 'tenants', label: 'Shops & Numbers', icon: <Building2 className="w-4 h-4 shrink-0" /> },
-    { id: 'devices', label: 'Android Phones & API', icon: <Smartphone className="w-4 h-4 shrink-0" /> },
+    { id: 'devices', label: 'Android Phones & API', icon: <Smartphone className="w-4 h-4 shrink-0" />, count: totalPhonesCount, neutralCount: true },
     { id: 'security', label: 'Alerts & History', icon: <ShieldAlert className="w-4 h-4 shrink-0" />, count: openAlertCount },
   ];
 
@@ -666,7 +880,11 @@ export default function App() {
               {typeof item.count === 'number' && item.count > 0 && (
                 <span
                   className={`text-xs font-mono tabular-nums shrink-0 ${
-                    active ? 'text-slate-200' : 'text-amber-700 font-semibold'
+                    active
+                      ? 'text-slate-200'
+                      : item.neutralCount
+                      ? 'text-slate-500 font-semibold'
+                      : 'text-amber-700 font-semibold'
                   }`}
                 >
                   {item.count}
@@ -822,19 +1040,22 @@ export default function App() {
 
                 <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
                   <div>
-                    <div className="text-xs font-medium text-slate-500">Connected Android Phones</div>
+                    <div className="text-xs font-medium text-slate-500">Added Android Phones</div>
                     <div className="mt-2 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
-                      {stats?.devices.active_devices || 0} / {stats?.devices.total_devices || 0}
+                      {totalPhonesCount}{' '}
+                      <span className="text-xs font-normal text-slate-500">
+                        ({onlinePhonesCount} online)
+                      </span>
                     </div>
                     <div className="mt-1 text-xs text-slate-500 tabular-nums">
-                      {stats?.devices.pending_devices || 0} waiting approval · {stats?.devices.revoked_devices || 0} disabled
+                      {offlinePhonesCount} offline · {pendingPhonesCount} pending · {revokedPhonesCount} disabled
                     </div>
                   </div>
                   <button
                     onClick={() => selectTab('devices')}
                     className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer whitespace-nowrap"
                   >
-                    <span>Manage phones</span>
+                    <span>View added phones</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -1141,6 +1362,7 @@ export default function App() {
                       onChange={(e) => setInvProvider(e.target.value)}
                       className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-100"
                     >
+                      <option value="">Any Method (Customer Chooses at Checkout)</option>
                       {providers.map((p) => (
                         <option key={String(p.id)} value={String(p.code)}>
                           {String(p.name)}
@@ -1174,41 +1396,80 @@ export default function App() {
                       <th className="py-2.5 px-4 font-medium">Payment</th>
                       <th className="py-2.5 px-4 font-medium">Status</th>
                       <th className="py-2.5 px-4 font-medium">Expires</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Checkout Page</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
                     {invoices.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-8 text-center text-slate-500">
+                        <td colSpan={8} className="py-8 text-center text-slate-500">
                           No payment requests yet. Create your first one above.
                         </td>
                       </tr>
                     ) : (
-                      invoices.map((inv) => (
-                        <tr key={String(inv.id)} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-4 font-mono font-medium text-slate-900">
-                            {String(inv.invoice_ref)}
-                          </td>
-                          <td className="py-2.5 px-4 text-slate-700">
-                            {String(inv.business_ref)} · {String(inv.business_name)}
-                          </td>
-                          <td className="py-2.5 px-4 text-slate-600">
-                            {inv.provider_code ? String(inv.provider_code) : humanizeStatus(String(inv.payment_channel))}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium">
-                            {formatMinor(Number(inv.expected_amount_minor), String(inv.currency))}
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <StatusLabel status={String(inv.payment_status || 'PENDING_VERIFICATION')} />
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <StatusLabel status={String(inv.status)} />
-                          </td>
-                          <td className="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">
-                            {formatShortTime(inv.expires_at)}
-                          </td>
-                        </tr>
-                      ))
+                      invoices.map((inv) => {
+                        const refStr = String(inv.invoice_ref);
+                        const fullCheckoutUrl =
+                          typeof window !== 'undefined'
+                            ? `${window.location.origin}/pay/${encodeURIComponent(refStr)}`
+                            : `/pay/${encodeURIComponent(refStr)}`;
+                        return (
+                          <tr key={String(inv.id)} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-4 font-mono font-medium text-slate-900">
+                              {refStr}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-700">
+                              {String(inv.business_ref)} · {String(inv.business_name)}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-600">
+                              {inv.provider_code
+                                ? String(inv.provider_code)
+                                : 'Customer Choice'}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium">
+                              {formatMinor(Number(inv.expected_amount_minor), String(inv.currency))}
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <StatusLabel status={String(inv.payment_status || 'PENDING_VERIFICATION')} />
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <StatusLabel status={String(inv.status)} />
+                            </td>
+                            <td className="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">
+                              {formatShortTime(inv.expires_at)}
+                            </td>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openHostedCheckout(refStr)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>Pay Page</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Copy checkout link"
+                                  onClick={() => {
+                                    if (navigator.clipboard?.writeText) {
+                                      navigator.clipboard.writeText(fullCheckoutUrl).catch(() => {});
+                                    }
+                                    setFeedback({
+                                      type: 'ok',
+                                      text: `Checkout link copied: ${fullCheckoutUrl}`,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1525,7 +1786,10 @@ export default function App() {
                     <select
                       required
                       value={accBizId}
-                      onChange={(e) => setAccBizId(e.target.value)}
+                      onChange={(e) => {
+                        setAccBizId(e.target.value);
+                        setAccDeviceId('');
+                      }}
                       className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
                     >
                       <option value="">Choose a shop</option>
@@ -1583,6 +1847,46 @@ export default function App() {
                       <option value="BANK_ACCOUNT">Bank Account</option>
                     </select>
                   </div>
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Linked Android Phone (Optional)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => selectTab('devices')}
+                        className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                      >
+                        {totalPhonesCount} phone{totalPhonesCount === 1 ? '' : 's'} added · Manage
+                      </button>
+                    </div>
+                    <select
+                      value={accDeviceId}
+                      onChange={(e) => setAccDeviceId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option value="">Any / Shared Phone</option>
+                      {devices
+                        .filter((d) => (!accBizId || String(d.business_id) === accBizId) && String(d.status) !== 'REVOKED')
+                        .map((d) => (
+                          <option key={String(d.id)} value={String(d.id)}>
+                            {String(d.device_name || d.device_uid)} ({humanizeStatus(String(d.status))})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">SIM Slot (Optional)</label>
+                    <select
+                      value={accSimSlot}
+                      onChange={(e) => setAccSimSlot(e.target.value)}
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option value="">Any SIM</option>
+                      <option value="0">SIM 1</option>
+                      <option value="1">SIM 2</option>
+                    </select>
+                  </div>
                   <div className="flex items-end">
                     <button
                       type="submit"
@@ -1595,8 +1899,13 @@ export default function App() {
               </form>
 
               <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
-                <div className="px-5 py-3.5 border-b border-slate-200">
-                  <h3 className="text-sm font-semibold text-slate-900">Saved Receiving Numbers</h3>
+                <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">Saved Receiving Numbers</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Numbers linked to an Android phone only appear at checkout while that phone is Online, and multiple online numbers rotate automatically across orders.
+                    </p>
+                  </div>
                 </div>
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -1604,31 +1913,203 @@ export default function App() {
                       <th className="py-2.5 px-4 font-medium">Shop</th>
                       <th className="py-2.5 px-4 font-medium">Provider</th>
                       <th className="py-2.5 px-4 font-medium">Number</th>
-                      <th className="py-2.5 px-4 font-medium">Holder & Type</th>
+                      <th className="py-2.5 px-4 font-medium">Holder &amp; Type</th>
+                      <th className="py-2.5 px-4 font-medium">Phone / SIM</th>
                       <th className="py-2.5 px-4 font-medium">Status</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
                     {accounts.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="py-8 text-center text-slate-500">
+                        <td colSpan={7} className="py-8 text-center text-slate-500">
                           No receiving numbers added yet. Use the form above to add one.
                         </td>
                       </tr>
                     ) : (
-                      accounts.map((a) => (
-                        <tr key={String(a.id)} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-4 font-medium text-slate-900">{String(a.business_name)}</td>
-                          <td className="py-2.5 px-4">{String(a.provider_name)}</td>
-                          <td className="py-2.5 px-4 font-mono">{String(a.account_number)}</td>
-                          <td className="py-2.5 px-4 text-slate-600">
-                            {String(a.account_holder_name)} · {humanizeStatus(String(a.account_type))}
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <StatusLabel status={String(a.verification_status)} />
-                          </td>
-                        </tr>
-                      ))
+                      accounts.map((a) => {
+                        const accId = String(a.id);
+                        const accRowBizId = String(a.business_id || '');
+                        const isEditing = editingAccountId === accId;
+                        const isConfirmingDelete = confirmDeleteAccId === accId;
+                        const isActive = Boolean(a.is_active);
+                        const isBusy = savingAccountId === accId;
+                        const simLabel =
+                          a.sim_slot !== null && a.sim_slot !== undefined
+                            ? `SIM ${Number(a.sim_slot) + 1}`
+                            : null;
+                        const linkedDev = a.device_id
+                          ? devices.find((d) => String(d.id) === String(a.device_id))
+                          : undefined;
+                        const linkedDevOnline = linkedDev
+                          ? Boolean((linkedDev.reliability as Record<string, unknown> | undefined)?.isOnline)
+                          : null;
+
+                        return (
+                          <tr key={accId} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-4 font-medium text-slate-900">{String(a.business_name)}</td>
+                            <td className="py-2.5 px-4">{String(a.provider_name)}</td>
+                            <td className="py-2.5 px-4 font-mono">
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  required
+                                  value={editAccNumber}
+                                  onChange={(e) => setEditAccNumber(e.target.value)}
+                                  className="w-36 px-2 py-1 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                                />
+                              ) : (
+                                String(a.account_number)
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-600">
+                              {isEditing ? (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <input
+                                    type="text"
+                                    required
+                                    value={editAccHolder}
+                                    onChange={(e) => setEditAccHolder(e.target.value)}
+                                    className="w-32 px-2 py-1 text-xs border border-slate-300 rounded-md bg-white"
+                                  />
+                                  <select
+                                    value={editAccType}
+                                    onChange={(e) => setEditAccType(e.target.value)}
+                                    className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white"
+                                  >
+                                    <option value="MERCHANT">Merchant</option>
+                                    <option value="AGENT">Agent</option>
+                                    <option value="PERSONAL">Personal</option>
+                                    <option value="BANK_ACCOUNT">Bank Account</option>
+                                  </select>
+                                </div>
+                              ) : (
+                                <>
+                                  {String(a.account_holder_name)} · {humanizeStatus(String(a.account_type))}
+                                </>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-600">
+                              {isEditing ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <select
+                                    value={editAccDeviceId}
+                                    onChange={(e) => setEditAccDeviceId(e.target.value)}
+                                    className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white max-w-[140px]"
+                                  >
+                                    <option value="">Any Phone</option>
+                                    {devices
+                                      .filter(
+                                        (d) =>
+                                          String(d.business_id) === accRowBizId &&
+                                          String(d.status) !== 'REVOKED'
+                                      )
+                                      .map((d) => (
+                                        <option key={String(d.id)} value={String(d.id)}>
+                                          {String(d.device_name || d.device_uid)}
+                                        </option>
+                                      ))}
+                                  </select>
+                                  <select
+                                    value={editAccSimSlot}
+                                    onChange={(e) => setEditAccSimSlot(e.target.value)}
+                                    className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white"
+                                  >
+                                    <option value="">Any SIM</option>
+                                    <option value="0">SIM 1</option>
+                                    <option value="1">SIM 2</option>
+                                  </select>
+                                </div>
+                              ) : a.device_name ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-slate-700 font-medium">
+                                    {String(a.device_name)}
+                                    {simLabel ? ` · ${simLabel}` : ''}
+                                  </span>
+                                  {linkedDevOnline !== null && (
+                                    <StatusLabel status={linkedDevOnline ? 'ONLINE' : 'OFFLINE'} />
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">
+                                  {simLabel ? `Any Phone · ${simLabel}` : 'Unassigned'}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <StatusLabel status={isActive ? String(a.verification_status) : 'DISABLED'} />
+                            </td>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              {isEditing ? (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleSaveAccountEdit(accId)}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {isBusy ? 'Saving...' : 'Save'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setEditingAccountId(null)}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 rounded hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : isConfirmingDelete ? (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleDeleteAccount(accId)}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-white bg-red-600 rounded hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {isBusy ? 'Deleting...' : 'Confirm'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDeleteAccId(null)}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 rounded hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => startEditAccount(a)}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 rounded hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleToggleAccountActive(a)}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 rounded hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    {isActive ? 'Disable' : 'Enable'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDeleteAccId(accId)}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-red-700 border border-red-200 rounded hover:bg-red-50 cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1639,6 +2120,33 @@ export default function App() {
           {/* ANDROID PHONES & EXTERNAL API TAB */}
           {tab === 'devices' && (
             <div className="space-y-6">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs font-medium text-slate-500">Total Phones Added</div>
+                  <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+                    {totalPhonesCount}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs font-medium text-slate-500">Online Now</div>
+                  <div className="mt-1.5 text-2xl font-semibold text-emerald-700 font-mono tabular-nums">
+                    {onlinePhonesCount}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs font-medium text-slate-500">Offline</div>
+                  <div className="mt-1.5 text-2xl font-semibold text-red-700 font-mono tabular-nums">
+                    {offlinePhonesCount}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs font-medium text-slate-500">Pending / Disabled</div>
+                  <div className="mt-1.5 text-sm font-semibold text-slate-900 font-mono tabular-nums pt-1">
+                    {pendingPhonesCount} pending · {revokedPhonesCount} disabled
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <form
                   onSubmit={handleIssuePairingToken}
@@ -1752,14 +2260,24 @@ export default function App() {
                         Create an API key and webhook secret so your store receives automatic payment updates.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setIntegrationApiModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      <span>Integration API Docs</span>
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openIntegrationDocs('external')}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>Website Guide</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIntegrationApiModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>API Modal</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <select
@@ -1807,9 +2325,11 @@ export default function App() {
               <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
                 <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
                   <div>
-                    <h3 className="text-sm font-semibold text-slate-900">Paired Android Phones</h3>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Paired Android Phones ({totalPhonesCount})
+                    </h3>
                     <p className="text-xs text-slate-500">
-                      Approve new phones here before they can send SMS records, and monitor if any phone goes offline.
+                      All phones you have paired, their live Online/Offline status, and which receiving numbers are linked to each phone.
                     </p>
                   </div>
                   <button
@@ -1827,6 +2347,8 @@ export default function App() {
                       <th className="py-2.5 px-4 font-medium">Shop</th>
                       <th className="py-2.5 px-4 font-medium">Approval</th>
                       <th className="py-2.5 px-4 font-medium">Connection</th>
+                      <th className="py-2.5 px-4 font-medium">Linked Numbers</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Synced SMS</th>
                       <th className="py-2.5 px-4 font-medium text-right">Waiting SMS</th>
                       <th className="py-2.5 px-4 font-medium">Last Active</th>
                       <th className="py-2.5 px-4 font-medium">Alert If Offline</th>
@@ -1836,7 +2358,7 @@ export default function App() {
                   <tbody className="divide-y divide-slate-100 text-xs">
                     {devices.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="py-8 text-center text-slate-500">
+                        <td colSpan={10} className="py-8 text-center text-slate-500">
                           No Android phones connected yet. Issue a pairing code above to connect one.
                         </td>
                       </tr>
@@ -1845,9 +2367,13 @@ export default function App() {
                         const rel = (d.reliability as Record<string, unknown> | undefined) || {};
                         const isOnline = Boolean(rel.isOnline);
                         const offlineSec = Number(rel.offlineDurationSec ?? 0);
+                        const syncedCnt = Number(d.synced_sms_count ?? 0);
                         const pendingCnt = Number(d.pending_event_count ?? rel.pendingEventCount ?? 0);
                         const thresholdSec = Number(d.offline_threshold_sec ?? rel.offlineThresholdSec ?? 300);
                         const syncIso = d.last_successful_sync_at || d.last_heartbeat_at;
+                        const linkedAccounts = accounts.filter(
+                          (acc) => String(acc.device_id || '') === String(d.id)
+                        );
                         return (
                           <tr key={String(d.id)} className="hover:bg-slate-50">
                             <td className="py-2.5 px-4 font-medium">
@@ -1872,6 +2398,38 @@ export default function App() {
                                 <span className="text-slate-400">-</span>
                               )}
                             </td>
+                            <td className="py-2.5 px-4 text-slate-600">
+                              {linkedAccounts.length === 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => selectTab('tenants')}
+                                  className="text-slate-400 hover:text-slate-700 underline cursor-pointer"
+                                >
+                                  None linked
+                                </button>
+                              ) : (
+                                <div className="space-y-0.5">
+                                  {linkedAccounts.map((acc) => (
+                                    <div key={String(acc.id)} className="font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                                      {String(acc.provider_name)} · {String(acc.account_number)}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                              {syncedCnt > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => selectTab('transactions')}
+                                  className="text-slate-900 font-medium underline cursor-pointer"
+                                >
+                                  {syncedCnt}
+                                </button>
+                              ) : (
+                                <span className="text-slate-400">0</span>
+                              )}
+                            </td>
                             <td className="py-2.5 px-4 text-right font-mono tabular-nums">
                               {pendingCnt}
                             </td>
@@ -1892,22 +2450,55 @@ export default function App() {
                                 <option value="1800">30 min</option>
                               </select>
                             </td>
-                            <td className="py-2.5 px-4 text-right space-x-3 whitespace-nowrap">
-                              {d.status === 'PENDING_APPROVAL' && (
-                                <button
-                                  onClick={() => handleDeviceAction(String(d.id), 'approve')}
-                                  className="text-emerald-700 font-medium hover:underline cursor-pointer"
-                                >
-                                  Approve Phone
-                                </button>
-                              )}
-                              {d.status !== 'REVOKED' && (
-                                <button
-                                  onClick={() => handleDeviceAction(String(d.id), 'revoke')}
-                                  className="text-red-700 font-medium hover:underline cursor-pointer"
-                                >
-                                  Disable
-                                </button>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              {confirmDeleteDeviceId === String(d.id) ? (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={deletingDeviceId === String(d.id)}
+                                    onClick={() => handleDeleteDevice(String(d.id))}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-white bg-red-600 rounded hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {deletingDeviceId === String(d.id) ? 'Deleting...' : 'Confirm'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingDeviceId === String(d.id)}
+                                    onClick={() => setConfirmDeleteDeviceId(null)}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 rounded hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center gap-3">
+                                  {d.status === 'PENDING_APPROVAL' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeviceAction(String(d.id), 'approve')}
+                                      className="text-emerald-700 font-medium hover:underline cursor-pointer"
+                                    >
+                                      Approve Phone
+                                    </button>
+                                  )}
+                                  {d.status !== 'REVOKED' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeviceAction(String(d.id), 'revoke')}
+                                      className="text-amber-700 font-medium hover:underline cursor-pointer"
+                                    >
+                                      Disable
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={deletingDeviceId === String(d.id)}
+                                    onClick={() => setConfirmDeleteDeviceId(String(d.id))}
+                                    className="text-red-700 font-medium hover:underline cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
                               )}
                             </td>
                           </tr>
@@ -1969,7 +2560,7 @@ export default function App() {
                 </table>
               </div>
 
-              {/* Collapsible Developer Guides */}
+              {/* Collapsible Website & Android Integration Guides */}
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <button
                   type="button"
@@ -1978,14 +2569,14 @@ export default function App() {
                 >
                   <div>
                     <div className="text-sm font-semibold text-slate-900">
-                      Developer Setup & Code Guides
+                      Website Integration Guide &amp; Setup Reference (সহজ গাইড ও কোড)
                     </div>
                     <div className="text-xs text-slate-500 mt-0.5">
-                      Step-by-step API endpoints, HMAC signature code, and Android integration docs for developers.
+                      সাধারণ ব্যবহারকারীর জন্য সহজ বাংলায় ওয়েবসাইট ও ফোন সংযোগ গাইড এবং ডেভেলপারদের API কোড।
                     </div>
                   </div>
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 whitespace-nowrap shrink-0">
-                    <span>{showDeveloperDocs ? 'Hide Guides' : 'Show Guides'}</span>
+                    <span>{showDeveloperDocs ? 'Hide Guide' : 'Show Guide'}</span>
                     {showDeveloperDocs ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                   </span>
                 </button>
@@ -2102,6 +2693,16 @@ export default function App() {
                 </table>
               </div>
             </div>
+          )}
+
+          {/* WEBSITE CHECKOUT DEMO TAB */}
+          {tab === 'demo' && (
+            <WebsiteCheckoutDemo
+              authToken={token}
+              businesses={businesses}
+              accounts={accounts}
+              onOpenRealCheckout={openHostedCheckout}
+            />
           )}
         </main>
       </div>

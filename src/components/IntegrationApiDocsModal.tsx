@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, KeyRound, ShieldCheck, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Globe,
+  KeyRound,
+  ShieldCheck,
+  Smartphone,
+  X,
+} from 'lucide-react';
 
 interface IntegrationApiDocsModalProps {
   open: boolean;
@@ -8,7 +17,7 @@ interface IntegrationApiDocsModalProps {
   webhookSecretHint?: string | null;
 }
 
-type ModalTab = 'headers' | 'hmac' | 'webhooks';
+type ModalTab = 'overview' | 'headers' | 'hmac' | 'webhooks';
 
 const WEBHOOK_PAYLOADS: Array<{
   eventType: string;
@@ -110,7 +119,7 @@ export function IntegrationApiDocsModal({
   apiKeyHint,
   webhookSecretHint,
 }: IntegrationApiDocsModalProps) {
-  const [activeTab, setActiveTab] = useState<ModalTab>('headers');
+  const [activeTab, setActiveTab] = useState<ModalTab>('overview');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Interactive HMAC signature tester state
@@ -163,6 +172,16 @@ export function IntegrationApiDocsModal({
   }
 
   const resolvedApiKey = apiKeyHint || 'pl_live_YOUR_API_KEY';
+  const resolvedWebhookSecret = webhookSecretHint || 'whsec_YOUR_WEBHOOK_SECRET';
+
+  const simpleHandoffSummary = `Gateway URL: https://payment.dhroon.xyz
+API Key (X-Api-Key): ${resolvedApiKey}
+Webhook Secret: ${resolvedWebhookSecret}
+
+1) Create invoice: POST https://payment.dhroon.xyz/api/v1/integrations/ext/invoices
+2) Redirect customer to returned "checkoutUrl"
+3) Confirm order on webhook event "invoice.paid" (verify X-DHROON-SIGNATURE)`;
+
   const nodeVerifyCode = `import crypto from 'node:crypto';
 
 export function verifyDhroonSignature(
@@ -220,10 +239,10 @@ export function verifyDhroonSignature(
             <KeyRound className="w-4 h-4 text-slate-900" />
             <div>
               <h2 id="integration-api-modal-title" className="text-base font-semibold text-slate-900">
-                Integration API Reference
+                Website Integration Guide &amp; API Reference
               </h2>
               <p className="text-xs text-slate-500">
-                https://payment.dhroon.xyz · Request Headers · HMAC Signature Calculation · Webhook Payloads
+                সাধারণ ব্যবহারকারীর জন্য সহজ গাইড এবং ডেভেলপারদের জন্য API ও Webhook রেফারেন্স
               </p>
             </div>
           </div>
@@ -240,7 +259,16 @@ export function verifyDhroonSignature(
 
         {/* Navigation Tabs */}
         <div className="px-6 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg flex-wrap">
+            <button
+              type="button"
+              onClick={() => setActiveTab('overview')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'overview' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              সহজ গাইড (Simple Guide)
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('headers')}
@@ -257,7 +285,7 @@ export function verifyDhroonSignature(
                 activeTab === 'hmac' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              HMAC Signature Calculation
+              HMAC Signature
             </button>
             <button
               type="button"
@@ -273,6 +301,91 @@ export function verifyDhroonSignature(
 
         {/* Scrollable Content */}
         <div className="p-6 overflow-y-auto space-y-6 text-xs text-slate-700">
+          {activeTab === 'overview' && (
+            <div className="space-y-6">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-1">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  ওয়েবসাইটে পেমেন্ট সিস্টেম যেভাবে কাজ করে (১ মিনিটে বুঝুন)
+                </h3>
+                <p className="text-slate-600 leading-relaxed">
+                  কাস্টমার আপনার ওয়েবসাইটে অর্ডার করলে টাকা সরাসরি আপনার নিজের bKash/Nagad/Rocket/Upay নম্বরে আসে। আপনার Android ফোনটি SMS দেখে সেটি অটোমেটিক ভেরিফাই করে ওয়েবসাইটে অর্ডার Paid করে দেয়।
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="p-4 border border-slate-200 rounded-xl space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-semibold text-slate-400">STEP 01</span>
+                    <KeyRound className="w-4 h-4 text-slate-700" />
+                  </div>
+                  <div className="font-semibold text-slate-900 text-sm">API Key তৈরি করে সেভ রাখুন</div>
+                  <p className="text-slate-600 leading-relaxed">
+                    দোকান ও ওয়েবসাইটের নাম দিয়ে Create API Key চাপলে <span className="font-mono">API Key</span> ও <span className="font-mono">Webhook Secret</span> পাবেন। এগুলো আপনার ওয়েবসাইটের সেটিংসে বসবে।
+                  </p>
+                </div>
+
+                <div className="p-4 border border-slate-200 rounded-xl space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-semibold text-slate-400">STEP 02</span>
+                    <Globe className="w-4 h-4 text-slate-700" />
+                  </div>
+                  <div className="font-semibold text-slate-900 text-sm">অনলাইন থাকা ফোনের নম্বর দেখাবে</div>
+                  <p className="text-slate-600 leading-relaxed">
+                    কাস্টমার Pay Now চাপলে PayLedger চেকআউট পেজ খুলবে এবং শুধু আপনার <span className="text-emerald-700 font-medium">অনলাইন থাকা</span> Android ফোনের নম্বরটিই কাস্টমারকে দেখাবে।
+                  </p>
+                </div>
+
+                <div className="p-4 border border-slate-200 rounded-xl space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-semibold text-slate-400">STEP 03</span>
+                    <Smartphone className="w-4 h-4 text-slate-700" />
+                  </div>
+                  <div className="font-semibold text-slate-900 text-sm">একটি TrxID শুধু একবারই কাজ করবে</div>
+                  <p className="text-slate-600 leading-relaxed">
+                    কাস্টমার টাকা পাঠিয়ে TrxID দিলে ফোনের SMS-এর সাথে মিলিয়ে দেখা হবে। একই TrxID কেউ দ্বিতীয়বার দিলে সাথে সাথে ব্লক হয়ে যাবে।
+                  </p>
+                </div>
+
+                <div className="p-4 border border-slate-200 rounded-xl space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-semibold text-slate-400">STEP 04</span>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                  </div>
+                  <div className="font-semibold text-slate-900 text-sm">অটোমেটিক অর্ডার কনফার্ম</div>
+                  <p className="text-slate-600 leading-relaxed">
+                    SMS মিলে গেলে PayLedger সাথে সাথে আপনার ওয়েবসাইটের Webhook URL-এ সিগন্যাল পাঠিয়ে অর্ডারটি <span className="text-emerald-700 font-medium">Paid</span> করে দেবে।
+                  </p>
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">ডেভেলপারকে পাঠানোর জন্য রেডি তথ্য</div>
+                    <p className="text-slate-500 mt-0.5">
+                      কোড না জানলে নিচের বক্সটি কপি করে আপনার ওয়েবসাইট ডেভেলপারকে দিয়ে দিন।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy('modal-handoff', simpleHandoffSummary)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                  >
+                    {copiedId === 'modal-handoff' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-300" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedId === 'modal-handoff' ? 'Copied' : 'Copy for Developer'}</span>
+                  </button>
+                </div>
+                <pre className="font-mono bg-white border border-slate-200 text-slate-800 rounded-lg p-3.5 overflow-x-auto leading-relaxed whitespace-pre-wrap">
+                  {simpleHandoffSummary}
+                </pre>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'headers' && (
             <div className="space-y-6">
               <div>

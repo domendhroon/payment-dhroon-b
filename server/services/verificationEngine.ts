@@ -8,6 +8,7 @@ import {
   sha256Hex,
 } from '../utils/crypto.js';
 import { createSecurityAlert, writeAuditLog } from './auditService.js';
+import { computeDeviceHealth } from './deviceReliabilityService.js';
 import { parseSmsWithProviders } from './smsParserService.js';
 import { enqueueWebhookEvent } from './webhookService.js';
 
@@ -203,14 +204,58 @@ export function createInvoice(db: DbInstance, input: CreateInvoiceInput) {
       }
       providerId = receivingAccount.provider_id;
     } else if (providerId && paymentChannel !== 'COD') {
-      receivingAccount = db
+      const rawCandidates = db
         .prepare(
-          `SELECT id, provider_id, account_number, account_holder_name, account_type
-           FROM receiving_accounts
-           WHERE business_id = ? AND provider_id = ? AND is_active = 1 AND verification_status = 'VERIFIED'
-           ORDER BY created_at ASC LIMIT 1`
+          `SELECT ra.id, ra.provider_id, ra.device_id, ra.account_number, ra.account_holder_name, ra.account_type,
+                  d.id AS dev_id, d.device_uid AS dev_uid, d.device_name AS dev_name, d.status AS dev_status,
+                  d.last_heartbeat_at AS dev_last_heartbeat_at,
+                  d.last_successful_sync_at AS dev_last_successful_sync_at,
+                  d.approved_at AS dev_approved_at, d.created_at AS dev_created_at,
+                  d.offline_threshold_sec AS dev_offline_threshold_sec
+           FROM receiving_accounts ra
+           LEFT JOIN android_devices d ON d.id = ra.device_id
+           WHERE ra.business_id = ? AND ra.provider_id = ? AND ra.is_active = 1 AND ra.verification_status = 'VERIFIED'
+           ORDER BY ra.rowid ASC`
         )
-        .get(input.businessId, providerId) as typeof receivingAccount;
+        .all(input.businessId, providerId) as Array<
+        NonNullable<typeof receivingAccount> & {
+          device_id: string | null;
+          dev_id: string | null;
+          dev_uid: string | null;
+          dev_name: string | null;
+          dev_status: string | null;
+          dev_last_heartbeat_at: string | null;
+          dev_last_successful_sync_at: string | null;
+          dev_approved_at: string | null;
+          dev_created_at: string | null;
+          dev_offline_threshold_sec: number | null;
+        }
+      >;
+      const nowMs = Date.now();
+      const candidates = rawCandidates.filter((acc) => {
+        if (!acc.device_id) return true;
+        if (!acc.dev_id || !acc.dev_status) return false;
+        return computeDeviceHealth(
+          {
+            id: acc.dev_id,
+            device_uid: acc.dev_uid || acc.dev_id,
+            device_name: acc.dev_name || acc.dev_id,
+            status: acc.dev_status,
+            last_heartbeat_at: acc.dev_last_heartbeat_at,
+            last_successful_sync_at: acc.dev_last_successful_sync_at,
+            approved_at: acc.dev_approved_at,
+            created_at: acc.dev_created_at || new Date(nowMs).toISOString(),
+            offline_threshold_sec: acc.dev_offline_threshold_sec ?? undefined,
+          },
+          nowMs
+        ).isOnline;
+      });
+      if (candidates.length > 0) {
+        const invCountRow = db
+          .prepare('SELECT COUNT(*) AS c FROM invoices WHERE business_id = ?')
+          .get(input.businessId) as { c: number };
+        receivingAccount = candidates[(invCountRow?.c ?? 0) % candidates.length];
+      }
     }
 
     const initialStatus: InvoiceStatus =
@@ -534,7 +579,7 @@ export function submitPaymentAttempt(
       });
     }
 
-    // Replay check: has this TxID already settled another invoice?
+    // Replay check: a Transaction ID can only be used once (already settled OR currently active/paid on another invoice)
     const alreadySettledTx = db
       .prepare(
         `SELECT id, settled_invoice_id, business_id FROM transactions
@@ -544,13 +589,38 @@ export function submitPaymentAttempt(
       | { id: string; settled_invoice_id: string; business_id: string }
       | undefined;
 
-    if (alreadySettledTx) {
+    const alreadyUsedAttempt = !alreadySettledTx
+      ? (db
+          .prepare(
+            `SELECT pa.id, pa.invoice_id, i.status AS invoice_status
+             FROM payment_attempts pa
+             JOIN invoices i ON i.id = pa.invoice_id
+             WHERE pa.provider_id = ?
+               AND pa.submitted_tx_id = ?
+               AND pa.invoice_id != ?
+               AND (
+                 pa.status = 'PAID'
+                 OR i.status IN ('PAID', 'OVERPAID')
+                 OR (
+                   pa.status IN ('AUTO_VERIFICATION_PENDING', 'MANUAL_VERIFICATION_PENDING')
+                   AND i.status IN ('AUTO_VERIFICATION_PENDING', 'MANUAL_VERIFICATION_PENDING', 'VERIFICATION_PENDING')
+                 )
+               )
+             LIMIT 1`
+          )
+          .get(provider.id, cleanedTxId, invoice.id) as
+          | { id: string; invoice_id: string; invoice_status: string }
+          | undefined)
+      : undefined;
+
+    if (alreadySettledTx || alreadyUsedAttempt) {
+      const conflictInvoiceId = alreadySettledTx?.settled_invoice_id ?? alreadyUsedAttempt!.invoice_id;
       const attemptId = generateId('att');
       db.prepare(
         `INSERT INTO payment_attempts (
           id, invoice_id, business_id, provider_id, receiving_account_id, sender_number,
           submitted_tx_id, submitted_amount_minor, currency, attempt_mode, status, payment_status, review_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTO', 'REJECTED', 'DUPLICATE', 'Transaction ID already used to settle another invoice')`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTO', 'REJECTED', 'DUPLICATE', 'Transaction ID has already been used')`
       ).run(
         attemptId,
         invoice.id,
@@ -570,7 +640,7 @@ export function submitPaymentAttempt(
         title: `Duplicate TxID ${cleanedTxId} replay attempted on ${invoice.invoice_ref}`,
         details: {
           submittedTxId: cleanedTxId,
-          existingSettledInvoiceId: alreadySettledTx.settled_invoice_id,
+          existingInvoiceId: conflictInvoiceId,
           attemptingInvoiceId: invoice.id,
         },
       });
@@ -579,7 +649,7 @@ export function submitPaymentAttempt(
         attempt: db.prepare('SELECT * FROM payment_attempts WHERE id = ?').get(attemptId) as Record<string, unknown>,
         invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoice.id) as Record<string, unknown>,
         verificationOutcome: 'REJECTED_REPLAY_TXID',
-        reason: 'Transaction ID has already been used to settle an invoice',
+        reason: 'Transaction ID has already been used',
       };
     }
 
@@ -674,6 +744,13 @@ function evaluateAutoMatchInsideTx(
       toStatus: 'EXPIRED',
       actorType: 'SYSTEM',
       reason: 'Invoice expired before SMS match',
+    });
+    enqueueWebhookEvent(db, {
+      businessId: invoice.business_id,
+      integrationId: invoice.integration_id,
+      eventId: generateId('evt'),
+      eventType: 'invoice.expired',
+      data: { invoiceId: invoice.id, invoiceRef: invoice.invoice_ref, status: 'EXPIRED' },
     });
     return { outcome: 'FAILED', reason: 'Invoice expired' };
   }
@@ -1052,7 +1129,7 @@ export function ingestSmsAndEvaluate(db: DbInstance, input: IngestSmsInput): Ing
         .prepare(
           `SELECT id, sim_slot FROM receiving_accounts
            WHERE business_id = ? AND provider_id = ? AND is_active = 1 AND verification_status = 'VERIFIED'
-           ORDER BY created_at ASC LIMIT 1`
+           ORDER BY CASE WHEN device_id IS NULL THEN 0 ELSE 1 END, rowid ASC LIMIT 1`
         )
         .get(input.businessId, parsed.providerId) as typeof receivingAccount;
     }
@@ -1097,9 +1174,9 @@ export function ingestSmsAndEvaluate(db: DbInstance, input: IngestSmsInput): Ing
     const existingTx = db
       .prepare(
         `SELECT id FROM transactions
-         WHERE provider_id = ? AND receiving_account_id = ? AND external_tx_id = ?`
+         WHERE business_id = ? AND provider_id = ? AND external_tx_id = ?`
       )
-      .get(parsed.providerId, receivingAccount.id, parsed.externalTxId) as
+      .get(input.businessId, parsed.providerId, parsed.externalTxId) as
       | { id: string }
       | undefined;
 
@@ -1244,9 +1321,13 @@ export function ingestSmsAndEvaluate(db: DbInstance, input: IngestSmsInput): Ing
         if (matchRes.outcome === 'AUTO_PAID') {
           autoSettledInvoiceId = waitingAttempt.invoice_id;
           paymentStatus = 'SUCCESSFUL';
-        } else if (matchRes.outcome === 'MANUAL_VERIFICATION_PENDING' || matchRes.outcome === 'OVERPAID_MANUAL_REVIEW') {
+        } else if (
+          matchRes.outcome === 'MANUAL_VERIFICATION_PENDING' ||
+          matchRes.outcome === 'OVERPAID_MANUAL_REVIEW' ||
+          matchRes.outcome === 'REJECTED_AMOUNT_MISMATCH'
+        ) {
           paymentStatus = 'REVIEW_REQUIRED';
-        } else if (matchRes.outcome === 'REJECTED_AMOUNT_MISMATCH') {
+        } else if (matchRes.outcome === 'FAILED') {
           paymentStatus = 'REJECTED';
         }
       }
@@ -1290,6 +1371,7 @@ export function manualReviewPaymentAttempt(
           invoice_id: string;
           business_id: string;
           provider_id: string;
+          submitted_tx_id: string | null;
           submitted_amount_minor: number;
           status: string;
           matched_transaction_id: string | null;
@@ -1369,6 +1451,27 @@ export function manualReviewPaymentAttempt(
     }
 
     // CONFIRM path
+    if (attempt.submitted_tx_id) {
+      const normalizedManualTxId = normalizeTxId(attempt.submitted_tx_id);
+      const settledElsewhere = db
+        .prepare(
+          `SELECT id FROM transactions
+           WHERE provider_id = ? AND external_tx_id = ? AND settled_invoice_id IS NOT NULL AND settled_invoice_id != ?
+           LIMIT 1`
+        )
+        .get(attempt.provider_id, normalizedManualTxId, invoice.id);
+      const paidAttemptElsewhere = db
+        .prepare(
+          `SELECT id FROM payment_attempts
+           WHERE provider_id = ? AND submitted_tx_id = ? AND invoice_id != ? AND status = 'PAID'
+           LIMIT 1`
+        )
+        .get(attempt.provider_id, normalizedManualTxId, invoice.id);
+      if (settledElsewhere || paidAttemptElsewhere) {
+        throw new Error('Transaction ID has already been used to settle another invoice');
+      }
+    }
+
     const evidenceTxId = params.transactionId || attempt.matched_transaction_id;
     if (evidenceTxId) {
       const tx = db

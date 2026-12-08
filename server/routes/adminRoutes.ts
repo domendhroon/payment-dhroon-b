@@ -19,6 +19,7 @@ import {
   transitionInvoiceStatus,
 } from '../services/verificationEngine.js';
 import { dispatchWebhookDelivery, enqueueWebhookEvent } from '../services/webhookService.js';
+import { buildCheckoutUrls } from './checkoutRoutes.js';
 import {
   decryptSecret,
   encryptSecret,
@@ -178,6 +179,10 @@ adminRoutes.patch('/businesses/:id', requirePermission('business:manage'), (req,
   if (!parsed.success) {
     res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
     return;
+  }
+  if (!req.authUser!.isSuperAdmin) {
+    const access = enforceBusinessAccess(req, res, req.params.id);
+    if (!access.allowed) return;
   }
   const db = getDb();
   const existing = db.prepare('SELECT * FROM businesses WHERE id = ?').get(req.params.id);
@@ -479,6 +484,189 @@ adminRoutes.post('/accounts', requirePermission('account:manage'), (req, res) =>
   }
 });
 
+adminRoutes.patch('/accounts/:id', requirePermission('account:manage'), (req, res) => {
+  const schema = z.object({
+    accountNumber: z.string().trim().min(4).max(40).optional(),
+    accountHolderName: z.string().trim().min(2).max(120).optional(),
+    accountType: z.enum(['PERSONAL', 'AGENT', 'MERCHANT', 'BANK_ACCOUNT']).optional(),
+    isActive: z.boolean().optional(),
+    verificationStatus: z.enum(['UNVERIFIED', 'VERIFIED', 'SUSPENDED']).optional(),
+    deviceId: z.string().nullable().optional(),
+    simSlot: z.number().int().min(0).max(4).nullable().optional(),
+    dailyLimitMinor: z.number().int().positive().nullable().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM receiving_accounts WHERE id = ?').get(req.params.id) as
+    | {
+        id: string;
+        business_id: string;
+        provider_id: string;
+        device_id: string | null;
+        account_number: string;
+        account_holder_name: string;
+        account_type: string;
+        sim_slot: number | null;
+        verification_status: string;
+        is_active: number;
+        daily_limit_minor: number | null;
+      }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'NOT_FOUND', message: 'Receiving account not found' });
+    return;
+  }
+
+  const access = enforceBusinessAccess(req, res, existing.business_id);
+  if (!access.allowed) return;
+
+  if (parsed.data.deviceId) {
+    const dev = db
+      .prepare('SELECT id FROM android_devices WHERE id = ? AND business_id = ?')
+      .get(parsed.data.deviceId, existing.business_id);
+    if (!dev) {
+      res.status(400).json({ error: 'INVALID_DEVICE', message: 'Device does not belong to this business' });
+      return;
+    }
+  }
+
+  const nextAccountNumber = parsed.data.accountNumber ?? existing.account_number;
+  const nextHolderName = parsed.data.accountHolderName ?? existing.account_holder_name;
+  const nextAccountType = parsed.data.accountType ?? existing.account_type;
+  const nextIsActive = parsed.data.isActive !== undefined ? (parsed.data.isActive ? 1 : 0) : existing.is_active;
+  const nextVerificationStatus = parsed.data.verificationStatus ?? existing.verification_status;
+  const nextDeviceId = parsed.data.deviceId !== undefined ? parsed.data.deviceId : existing.device_id;
+  const nextSimSlot = parsed.data.simSlot !== undefined ? parsed.data.simSlot : existing.sim_slot;
+  const nextDailyLimitMinor =
+    parsed.data.dailyLimitMinor !== undefined ? parsed.data.dailyLimitMinor : existing.daily_limit_minor;
+
+  try {
+    db.prepare(
+      `UPDATE receiving_accounts
+       SET account_number = ?,
+           account_holder_name = ?,
+           account_type = ?,
+           is_active = ?,
+           verification_status = ?,
+           device_id = ?,
+           sim_slot = ?,
+           daily_limit_minor = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      nextAccountNumber,
+      nextHolderName,
+      nextAccountType,
+      nextIsActive,
+      nextVerificationStatus,
+      nextDeviceId,
+      nextSimSlot,
+      nextDailyLimitMinor,
+      existing.id
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT ra.*, p.code as provider_code, p.name as provider_name,
+                b.name as business_name, d.device_name, d.device_uid
+         FROM receiving_accounts ra
+         JOIN payment_providers p ON p.id = ra.provider_id
+         JOIN businesses b ON b.id = ra.business_id
+         LEFT JOIN android_devices d ON d.id = ra.device_id
+         WHERE ra.id = ?`
+      )
+      .get(existing.id);
+
+    writeAuditLog(db, {
+      businessId: existing.business_id,
+      actorType: 'USER',
+      actorId: req.authUser!.id,
+      action: 'RECEIVING_ACCOUNT_UPDATED',
+      resourceType: 'RECEIVING_ACCOUNT',
+      resourceId: existing.id,
+      previousState: {
+        accountNumber: existing.account_number,
+        accountHolderName: existing.account_holder_name,
+        accountType: existing.account_type,
+        isActive: Boolean(existing.is_active),
+        verificationStatus: existing.verification_status,
+      },
+      newState: {
+        accountNumber: nextAccountNumber,
+        accountHolderName: nextHolderName,
+        accountType: nextAccountType,
+        isActive: Boolean(nextIsActive),
+        verificationStatus: nextVerificationStatus,
+      },
+    });
+
+    res.json({ account: updated });
+  } catch {
+    res.status(409).json({
+      error: 'ACCOUNT_EXISTS',
+      message: 'Receiving account number already registered for this provider',
+    });
+  }
+});
+
+adminRoutes.delete('/accounts/:id', requirePermission('account:manage'), (req, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM receiving_accounts WHERE id = ?').get(req.params.id) as
+    | { id: string; business_id: string; account_number: string; account_holder_name: string; account_type: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'NOT_FOUND', message: 'Receiving account not found' });
+    return;
+  }
+
+  const access = enforceBusinessAccess(req, res, existing.business_id);
+  if (!access.allowed) return;
+
+  const invCount = (
+    db.prepare('SELECT COUNT(*) as c FROM invoices WHERE receiving_account_id = ?').get(existing.id) as { c: number }
+  ).c;
+  const txCount = (
+    db.prepare('SELECT COUNT(*) as c FROM transactions WHERE receiving_account_id = ?').get(existing.id) as { c: number }
+  ).c;
+  const attemptCount = (
+    db.prepare('SELECT COUNT(*) as c FROM payment_attempts WHERE receiving_account_id = ?').get(existing.id) as {
+      c: number;
+    }
+  ).c;
+
+  if (invCount > 0 || txCount > 0 || attemptCount > 0) {
+    res.status(409).json({
+      error: 'ACCOUNT_IN_USE',
+      message: 'This receiving number already has payment history. Disable it instead of deleting.',
+    });
+    return;
+  }
+
+  withImmediateTransaction(db, () => {
+    db.prepare('DELETE FROM receiving_accounts WHERE id = ?').run(existing.id);
+    writeAuditLog(db, {
+      businessId: existing.business_id,
+      actorType: 'USER',
+      actorId: req.authUser!.id,
+      action: 'RECEIVING_ACCOUNT_DELETED',
+      resourceType: 'RECEIVING_ACCOUNT',
+      resourceId: existing.id,
+      previousState: {
+        accountNumber: existing.account_number,
+        accountHolderName: existing.account_holder_name,
+        accountType: existing.account_type,
+      },
+    });
+  });
+
+  res.json({ ok: true, deletedId: existing.id });
+});
+
 adminRoutes.get('/accounts/:id/reconciliation', requirePermission('account:manage'), (req, res) => {
   const db = getDb();
   const account = db.prepare('SELECT * FROM receiving_accounts WHERE id = ?').get(req.params.id) as
@@ -517,7 +705,8 @@ adminRoutes.get('/devices', requirePermission('device:manage'), (req, res) => {
               d.status, d.app_version, d.sim_info_json, d.health_json,
               d.last_heartbeat_at, d.last_sync_at, d.last_successful_sync_at,
               d.pending_event_count, d.offline_threshold_sec, d.last_reboot_at, d.last_sync_error,
-              d.approved_at, d.revoked_at, d.created_at
+              d.approved_at, d.revoked_at, d.created_at,
+              (SELECT COUNT(*) FROM sms_events se WHERE se.device_id = d.id) as synced_sms_count
        FROM android_devices d
        JOIN businesses b ON b.id = d.business_id
        WHERE ${scope.sql}
@@ -744,6 +933,43 @@ adminRoutes.post('/devices/:id/revoke', requirePermission('device:manage'), (req
   res.json({ ok: true, status: 'REVOKED' });
 });
 
+adminRoutes.delete('/devices/:id', requirePermission('device:manage'), (req, res) => {
+  const db = getDb();
+  const device = db.prepare('SELECT * FROM android_devices WHERE id = ?').get(req.params.id) as
+    | { id: string; business_id: string; device_uid: string; device_name: string; status: string }
+    | undefined;
+  if (!device) {
+    res.status(404).json({ error: 'NOT_FOUND', message: 'Device not found' });
+    return;
+  }
+  const access = enforceBusinessAccess(req, res, device.business_id);
+  if (!access.allowed) return;
+
+  withImmediateTransaction(db, () => {
+    db.prepare('UPDATE device_pairing_tokens SET used_by_device_id = NULL WHERE used_by_device_id = ?').run(
+      device.id
+    );
+    db.prepare('DELETE FROM sms_events WHERE device_id = ?').run(device.id);
+    db.prepare('DELETE FROM android_devices WHERE id = ?').run(device.id);
+
+    writeAuditLog(db, {
+      businessId: device.business_id,
+      actorType: 'USER',
+      actorId: req.authUser!.id,
+      action: 'DEVICE_DELETED',
+      resourceType: 'ANDROID_DEVICE',
+      resourceId: device.id,
+      previousState: {
+        deviceUid: device.device_uid,
+        deviceName: device.device_name,
+        status: device.status,
+      },
+    });
+  });
+
+  res.json({ ok: true, deletedId: device.id });
+});
+
 adminRoutes.get('/devices/:id/events', requirePermission('device:manage'), (req, res) => {
   const db = getDb();
   const device = db.prepare('SELECT id, business_id FROM android_devices WHERE id = ?').get(req.params.id) as
@@ -776,18 +1002,31 @@ adminRoutes.get('/invoices', requirePermission('invoice:read'), (req, res) => {
   const statusClause = statusFilter ? 'AND i.status = ?' : '';
   const params = statusFilter ? [...scope.params, statusFilter] : scope.params;
 
-  const invoices = db
-    .prepare(
-      `SELECT i.*, b.name as business_name, p.code as provider_code, p.name as provider_name,
-              ra.account_number as receiving_account_number
-       FROM invoices i
-       JOIN businesses b ON b.id = i.business_id
-       LEFT JOIN payment_providers p ON p.id = i.provider_id
-       LEFT JOIN receiving_accounts ra ON ra.id = i.receiving_account_id
-       WHERE ${scope.sql} ${statusClause}
-       ORDER BY i.created_at DESC LIMIT 100`
-    )
-    .all(...params);
+  const invoices = (
+    db
+      .prepare(
+        `SELECT i.*, b.name as business_name, p.code as provider_code, p.name as provider_name,
+                ra.account_number as receiving_account_number
+         FROM invoices i
+         JOIN businesses b ON b.id = i.business_id
+         LEFT JOIN payment_providers p ON p.id = i.provider_id
+         LEFT JOIN receiving_accounts ra ON ra.id = i.receiving_account_id
+         WHERE ${scope.sql} ${statusClause}
+         ORDER BY i.created_at DESC LIMIT 100`
+      )
+      .all(...params) as Array<Record<string, unknown>>
+  ).map((inv) => {
+    const urls = buildCheckoutUrls(
+      String(inv.invoice_ref),
+      req.get('host'),
+      req.protocol
+    );
+    return {
+      ...inv,
+      checkoutPath: urls.checkoutPath,
+      checkoutUrl: urls.checkoutUrl,
+    };
+  });
 
   res.json({ invoices });
 });
@@ -819,10 +1058,20 @@ adminRoutes.post('/invoices', requirePermission('invoice:write'), (req, res) => 
     const db = getDb();
     const result = createInvoice(db, {
       ...parsed.data,
+      providerCode: parsed.data.providerCode?.trim() || undefined,
       actorType: 'USER',
       actorId: req.authUser!.id,
     });
-    res.status(result.idempotentReplay ? 200 : 201).json(result);
+    const urls = buildCheckoutUrls(
+      String(result.invoice.invoice_ref),
+      req.get('host'),
+      req.protocol
+    );
+    res.status(result.idempotentReplay ? 200 : 201).json({
+      ...result,
+      checkoutPath: urls.checkoutPath,
+      checkoutUrl: urls.checkoutUrl,
+    });
   } catch (err) {
     res.status(400).json({ error: 'INVOICE_ERROR', message: err instanceof Error ? err.message : 'Failed' });
   }

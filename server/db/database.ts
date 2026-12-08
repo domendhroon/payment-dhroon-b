@@ -171,25 +171,32 @@ function seedSystemCatalog(db: DbInstance): void {
           name: 'bkash_received_money',
           txType: 'SEND_MONEY_RECEIVED',
           pattern:
-            'You have received Tk\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}).*?TrxID\\s*([A-Z0-9]{6,20})',
+            'You have received (?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}).*?TrxID[:\\s]*([A-Z0-9]{6,20})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
         {
           name: 'bkash_cash_in',
           txType: 'CASH_IN',
           pattern:
-            'Cash In Tk\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}|[A-Za-z0-9]+).*?TrxID\\s*([A-Z0-9]{6,20})',
+            'Cash In (?:of\\s*)?(?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}|[A-Za-z0-9]+).*?TrxID[:\\s]*([A-Z0-9]{6,20})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
         {
           name: 'bkash_payment_received',
           txType: 'PAYMENT_RECEIVED',
           pattern:
-            'You have received payment (?:of\\s*)?Tk\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}).*?TrxID\\s*([A-Z0-9]{6,20})',
+            'You have received payment (?:of\\s*)?(?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}).*?TrxID[:\\s]*([A-Z0-9]{6,20})',
+          groups: { amount: 1, sender: 2, txId: 3 },
+        },
+        {
+          name: 'bkash_payment_alt',
+          txType: 'PAYMENT_RECEIVED',
+          pattern:
+            'Payment (?:of\\s*)?(?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*(?:received\\s*)?from\\s*(01\\d{9}|\\+?8801\\d{9}).*?TrxID[:\\s]*([A-Z0-9]{6,20})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
       ],
-      txidRegex: '^[A-Z0-9]{8,14}$',
+      txidRegex: '^[A-Z0-9]{6,20}$',
       supportedTxTypes: ['SEND_MONEY_RECEIVED', 'CASH_IN', 'PAYMENT_RECEIVED'],
       currency: 'BDT',
       verificationCapabilities: { sms_evidence: true, official_api: false },
@@ -205,18 +212,25 @@ function seedSystemCatalog(db: DbInstance): void {
           name: 'nagad_money_received',
           txType: 'SEND_MONEY_RECEIVED',
           pattern:
-            'Money Received\\.\\s*Amount:\\s*Tk\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*Sender:\\s*(01\\d{9}|\\+?8801\\d{9}).*?TxnID:\\s*([A-Z0-9]{6,20})',
+            '(?:Money|Payment|Send Money)\\s*Received\\.?\\s*Amount:\\s*(?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*(?:Sender|Customer|From):\\s*(01\\d{9}|\\+?8801\\d{9}).*?(?:TxnID|TrxID)[:\\s]*([A-Z0-9]{6,20})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
         {
           name: 'nagad_cash_in',
           txType: 'CASH_IN',
           pattern:
-            'Cash In Received\\.\\s*Amount:\\s*Tk\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*(?:Uddokta|Sender):\\s*(01\\d{9}|\\+?8801\\d{9}).*?TxnID:\\s*([A-Z0-9]{6,20})',
+            'Cash In Received\\.?\\s*Amount:\\s*(?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*(?:Uddokta|Sender|Agent|From):\\s*(01\\d{9}|\\+?8801\\d{9}).*?(?:TxnID|TrxID)[:\\s]*([A-Z0-9]{6,20})',
+          groups: { amount: 1, sender: 2, txId: 3 },
+        },
+        {
+          name: 'nagad_received_tk',
+          txType: 'SEND_MONEY_RECEIVED',
+          pattern:
+            'You have received (?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}).*?(?:TxnID|TrxID)[:\\s]*([A-Z0-9]{6,20})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
       ],
-      txidRegex: '^[A-Z0-9]{8,16}$',
+      txidRegex: '^[A-Z0-9]{6,20}$',
       supportedTxTypes: ['SEND_MONEY_RECEIVED', 'CASH_IN', 'PAYMENT_RECEIVED'],
       currency: 'BDT',
       verificationCapabilities: { sms_evidence: true, official_api: false },
@@ -232,7 +246,14 @@ function seedSystemCatalog(db: DbInstance): void {
           name: 'rocket_receive',
           txType: 'SEND_MONEY_RECEIVED',
           pattern:
-            '(?:Cash-In|Send Money|Received)\\s*(?:of)?\\s*Tk\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(?:A/C[:\\s]*)?(01\\d{9,10}|\\+?8801\\d{9,10}).*?TxnId[:\\s]*([A-Z0-9]{6,20})',
+            '(?:Cash-In|Send Money|Received)\\s*(?:of)?\\s*(?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(?:A/C[:\\s]*)?(01\\d{9,10}|\\+?8801\\d{9,10}).*?(?:TxnId|TrxID)[:\\s]*([A-Z0-9]{6,20})',
+          groups: { amount: 1, sender: 2, txId: 3 },
+        },
+        {
+          name: 'rocket_received_from',
+          txType: 'SEND_MONEY_RECEIVED',
+          pattern:
+            '(?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*(?:has been\\s*)?received\\s*from\\s*(?:A/C[:\\s]*)?(01\\d{9,10}|\\+?8801\\d{9,10}).*?(?:TxnId|TrxID)[:\\s]*([A-Z0-9]{6,20})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
       ],
@@ -252,7 +273,7 @@ function seedSystemCatalog(db: DbInstance): void {
           name: 'upay_received',
           txType: 'SEND_MONEY_RECEIVED',
           pattern:
-            'You have received Tk\\.?\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}).*?(?:TrxID|TxnID)[:\\s]*([A-Z0-9]{6,20})',
+            'You have received (?:Tk\\.?|BDT)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*(01\\d{9}|\\+?8801\\d{9}).*?(?:TrxID|TxnID)[:\\s]*([A-Z0-9]{6,20})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
       ],
@@ -272,7 +293,7 @@ function seedSystemCatalog(db: DbInstance): void {
           name: 'bank_credit_generic',
           txType: 'BANK_CREDIT',
           pattern:
-            '(?:Credited|Received)\\s*(?:BDT|Tk)\\s*([0-9,]+(?:\\.[0-9]{1,2})?).*?(?:From|A/C)\\s*([A-Z0-9*\\-]{4,24}).*?(?:Ref|TxnID|TrxID)[:\\s]*([A-Z0-9\\-]{6,24})',
+            '(?:Credited|Received)\\s*(?:BDT|Tk\\.?)\\s*([0-9,]+(?:\\.[0-9]{1,2})?).*?(?:From|A/C)\\s*([A-Z0-9*\\-]{4,24}).*?(?:Ref|TxnID|TrxID)[:\\s]*([A-Z0-9\\-]{6,24})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
       ],
@@ -292,7 +313,7 @@ function seedSystemCatalog(db: DbInstance): void {
           name: 'bangla_qr_payment',
           txType: 'QR_PAYMENT',
           pattern:
-            'QR Payment\\s*(?:BDT|Tk)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*([A-Za-z0-9+\\-]{4,20}).*?(?:Ref|TrxID|TxnID)[:\\s]*([A-Z0-9]{6,24})',
+            'QR Payment\\s*(?:BDT|Tk\\.?)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*from\\s*([A-Za-z0-9+\\-]{4,20}).*?(?:Ref|TrxID|TxnID)[:\\s]*([A-Z0-9]{6,24})',
           groups: { amount: 1, sender: 2, txId: 3 },
         },
       ],
@@ -302,6 +323,12 @@ function seedSystemCatalog(db: DbInstance): void {
       verificationCapabilities: { sms_evidence: true, official_api: false },
     },
   ];
+
+  const syncDefaultProviderRules = db.prepare(`
+    UPDATE payment_providers
+    SET parsing_rules_json = ?, txid_regex = ?
+    WHERE id = ? AND updated_at = created_at
+  `);
 
   const tx = db.transaction(() => {
     for (const [id, name, description] of roles) {
@@ -316,18 +343,20 @@ function seedSystemCatalog(db: DbInstance): void {
       }
     }
     for (const p of defaultProviders) {
+      const rulesJson = JSON.stringify(p.parsingRules);
       insertProvider.run(
         p.id,
         p.code,
         p.name,
         p.providerType,
         JSON.stringify(p.smsSenders),
-        JSON.stringify(p.parsingRules),
+        rulesJson,
         p.txidRegex,
         JSON.stringify(p.supportedTxTypes),
         p.currency,
         JSON.stringify(p.verificationCapabilities)
       );
+      syncDefaultProviderRules.run(rulesJson, p.txidRegex, p.id);
     }
   });
   tx();

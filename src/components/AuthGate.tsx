@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, ShieldCheck } from 'lucide-react';
+import { Globe, Lock, ShieldCheck } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api';
 
 export interface AuthUser {
@@ -16,9 +16,10 @@ export interface AuthUser {
 interface AuthGateProps {
   onAuthenticated: (token: string, user: AuthUser) => void;
   notice?: string | null;
+  onOpenDemo?: () => void;
 }
 
-export function AuthGate({ onAuthenticated, notice }: AuthGateProps) {
+export function AuthGate({ onAuthenticated, notice, onOpenDemo }: AuthGateProps) {
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
   const [requiresPasscode, setRequiresPasscode] = useState(false);
@@ -234,6 +235,22 @@ export function AuthGate({ onAuthenticated, notice }: AuthGateProps) {
                 : 'Sign In'}
             </button>
           </form>
+        )}
+
+        {onOpenDemo && (
+          <div className="mt-6 pt-5 border-t border-slate-200 text-center space-y-2">
+            <p className="text-xs text-slate-500">
+              Want to see how customer checkout looks on a website?
+            </p>
+            <button
+              type="button"
+              onClick={onOpenDemo}
+              className="w-full py-2 px-4 inline-flex items-center justify-center gap-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200/70 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Preview Website Checkout Demo</span>
+            </button>
+          </div>
         )}
       </div>
     </div>

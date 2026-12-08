@@ -5,6 +5,7 @@ import { env } from './config/env.js';
 import { getDb } from './db/database.js';
 import { adminRoutes } from './routes/adminRoutes.js';
 import { authRoutes } from './routes/authRoutes.js';
+import { checkoutRoutes } from './routes/checkoutRoutes.js';
 import { deviceRoutes, smsRoutes } from './routes/deviceRoutes.js';
 import { externalRoutes } from './routes/externalRoutes.js';
 
@@ -80,6 +81,7 @@ export function createApp() {
 
   // Versioned API v1 Routes
   app.use('/api/v1/auth', authRoutes);
+  app.use('/api/v1/checkout', checkoutRoutes);
   app.use('/api/v1/devices', deviceRoutes);
   app.use('/api/v1/sms', smsRoutes);
   app.use('/api/v1/integrations/ext', externalRoutes);

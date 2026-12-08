@@ -382,12 +382,16 @@ deviceRoutes.get('/config', deviceLimiter, requireDeviceHmac, (req, res) => {
 
 function normalizeTimestamp(val: string | number | null | undefined): string | undefined {
   if (val === null || val === undefined) return undefined;
-  if (typeof val === 'number') return new Date(val).toISOString();
+  if (typeof val === 'number') {
+    const d = new Date(val);
+    return Number.isFinite(d.getTime()) ? d.toISOString() : undefined;
+  }
   const trimmed = val.trim();
   if (/^\d{10,16}$/.test(trimmed)) {
     const num = Number(trimmed);
     const ms = trimmed.length <= 10 ? num * 1000 : num;
-    return new Date(ms).toISOString();
+    const d = new Date(ms);
+    return Number.isFinite(d.getTime()) ? d.toISOString() : undefined;
   }
   return trimmed;
 }

@@ -196,6 +196,7 @@ export async function dispatchWebhookDelivery(
     const timeout = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(delivery.target_url, {
       method: 'POST',
+      redirect: 'manual',
       headers: {
         'Content-Type': 'application/json',
         'X-DHROON-TIMESTAMP': String(timestampSec),

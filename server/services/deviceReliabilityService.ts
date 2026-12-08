@@ -37,7 +37,8 @@ export function computeDeviceHealth(device: {
     device.approved_at ||
     device.created_at;
   const refMs = new Date(referenceIso).getTime();
-  const offlineDurationSec = Math.max(0, Math.floor((nowMs - refMs) / 1000));
+  const safeRefMs = Number.isFinite(refMs) ? refMs : nowMs;
+  const offlineDurationSec = Math.max(0, Math.floor((nowMs - safeRefMs) / 1000));
   const isOnline = device.status === 'ACTIVE' && offlineDurationSec < threshold;
 
   return {
