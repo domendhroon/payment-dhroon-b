@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Globe, Lock, ShieldCheck } from 'lucide-react';
-import { apiFetch, ApiError } from '../lib/api';
+import { apiFetch, ApiError } from '../../lib/api';
 
 export interface AuthUser {
   id: string;

@@ -11,151 +11,9 @@ import {
   ShoppingBag,
   Smartphone,
 } from 'lucide-react';
-import { apiFetch, formatMinor } from '../lib/api';
-import { CheckoutPayload, HostedCheckoutPage } from './HostedCheckoutPage';
-
-interface DemoProduct {
-  id: string;
-  name: string;
-  edition: string;
-  priceMinor: number;
-}
-
-const DEMO_PRODUCTS: DemoProduct[] = [
-  {
-    id: 'pos-pro',
-    name: 'Dhroon POS Pro License',
-    edition: '1-Year Single Branch · Instant Key',
-    priceMinor: 150000,
-  },
-  {
-    id: 'ecom-starter',
-    name: 'Storefront Starter Theme',
-    edition: 'Lifetime Updates · Full Source',
-    priceMinor: 85000,
-  },
-  {
-    id: 'cloud-bundle',
-    name: 'Enterprise Multi-Branch Pack',
-    edition: '5 Devices + Priority Support',
-    priceMinor: 249000,
-  },
-];
-
-function buildSampleCheckoutPayload(product: DemoProduct, orderCode: string): CheckoutPayload {
-  const now = Date.now();
-  return {
-    invoice: {
-      invoiceRef: `INV-DEMO-${orderCode}`,
-      businessRef: orderCode,
-      businessName: 'Dhroon Digital Store',
-      expectedAmountMinor: product.priceMinor,
-      currency: 'BDT',
-      paymentChannel: 'MFS_TRANSFER',
-      status: 'UNPAID',
-      paymentStatus: 'PENDING_VERIFICATION',
-      lockedProviderCode: null,
-      lockedProviderName: null,
-      lockedReceivingAccountId: null,
-      paidAt: null,
-      expiresAt: new Date(now + 30 * 60 * 1000).toISOString(),
-      createdAt: new Date(now).toISOString(),
-      settledTxId: null,
-    },
-    paymentOptions: [
-      {
-        providerCode: 'BKASH',
-        providerName: 'bKash',
-        providerType: 'MFS',
-        accounts: [
-          {
-            id: 'demo-bkash-personal',
-            accountNumber: '01711-000111',
-            accountHolderName: 'Dhroon Digital',
-            accountType: 'PERSONAL',
-          },
-          {
-            id: 'demo-bkash-merchant',
-            accountNumber: '01711-222333',
-            accountHolderName: 'Dhroon Digital Ltd',
-            accountType: 'MERCHANT',
-          },
-          {
-            id: 'demo-bkash-agent',
-            accountNumber: '01711-444555',
-            accountHolderName: 'Dhroon Counter',
-            accountType: 'AGENT',
-          },
-        ],
-      },
-      {
-        providerCode: 'NAGAD',
-        providerName: 'Nagad',
-        providerType: 'MFS',
-        accounts: [
-          {
-            id: 'demo-nagad-personal',
-            accountNumber: '01811-000222',
-            accountHolderName: 'Dhroon Digital',
-            accountType: 'PERSONAL',
-          },
-          {
-            id: 'demo-nagad-merchant',
-            accountNumber: '01811-333444',
-            accountHolderName: 'Dhroon Digital Ltd',
-            accountType: 'MERCHANT',
-          },
-        ],
-      },
-      {
-        providerCode: 'ROCKET',
-        providerName: 'Rocket',
-        providerType: 'MFS',
-        accounts: [
-          {
-            id: 'demo-rocket-personal',
-            accountNumber: '01911-000333',
-            accountHolderName: 'Dhroon Digital',
-            accountType: 'PERSONAL',
-          },
-          {
-            id: 'demo-rocket-agent',
-            accountNumber: '01911-555666',
-            accountHolderName: 'Dhroon Counter',
-            accountType: 'AGENT',
-          },
-        ],
-      },
-      {
-        providerCode: 'UPAY',
-        providerName: 'Upay',
-        providerType: 'MFS',
-        accounts: [
-          {
-            id: 'demo-upay-personal',
-            accountNumber: '01611-000444',
-            accountHolderName: 'Dhroon Digital',
-            accountType: 'PERSONAL',
-          },
-        ],
-      },
-      {
-        providerCode: 'BANK_TRANSFER',
-        providerName: 'Bank Transfer',
-        providerType: 'BANK',
-        accounts: [
-          {
-            id: 'demo-bank-1',
-            accountNumber: '1501204892001 (BRAC Bank · Gulshan)',
-            accountHolderName: 'Dhroon Digital Ltd',
-            accountType: 'BANK_ACCOUNT',
-          },
-        ],
-      },
-    ],
-    lastAttempt: null,
-  };
-}
+import { apiFetch, formatMinor } from '../../lib/api';
+import { CheckoutPayload, HostedCheckoutPage } from '../checkout/HostedCheckoutPage';
+import { buildSampleCheckoutPayload, DEMO_PRODUCTS } from './demoData';
 
 interface WebsiteCheckoutDemoProps {
   authToken?: string | null;
@@ -177,7 +35,6 @@ export function WebsiteCheckoutDemo({
   const [selectedProductId, setSelectedProductId] = useState<string>(DEMO_PRODUCTS[0].id);
   const [orderSeq, setOrderSeq] = useState<number>(1048);
 
-  // Live vs Interactive UI preview when signed in with verified accounts
   const verifiedAccounts = useMemo(
     () =>
       accounts.filter(
@@ -250,13 +107,15 @@ export function WebsiteCheckoutDemo({
     setGatewayOpen(true);
   }
 
-  function handleDemoComplete(payload: CheckoutPayload) {
+  function handleCheckoutComplete(payload: CheckoutPayload) {
     setCompletedResult(payload);
-    const tx = (payload.invoice.settledTxId || payload.lastAttempt?.submittedTxId || '')
-      .replace(/\s+/g, '')
-      .toUpperCase();
-    if (tx) {
-      setUsedDemoTxIds((prev) => (prev.includes(tx) ? prev : [...prev, tx]));
+    if (!useLiveMode) {
+      const tx = (payload.invoice.settledTxId || payload.lastAttempt?.submittedTxId || '')
+        .replace(/\s+/g, '')
+        .toUpperCase();
+      if (tx) {
+        setUsedDemoTxIds((prev) => (prev.includes(tx) ? prev : [...prev, tx]));
+      }
     }
   }
 
@@ -276,7 +135,6 @@ export function WebsiteCheckoutDemo({
 
   return (
     <div className="space-y-5">
-      {/* Control Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
@@ -300,7 +158,6 @@ export function WebsiteCheckoutDemo({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Desktop / Mobile preview switch */}
           <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200">
             <button
               type="button"
@@ -328,7 +185,6 @@ export function WebsiteCheckoutDemo({
             </button>
           </div>
 
-          {/* Popup / Redirect switch */}
           <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200">
             <button
               type="button"
@@ -354,7 +210,6 @@ export function WebsiteCheckoutDemo({
             </button>
           </div>
 
-          {/* Live shop vs UI Preview toggle if signed in */}
           {canUseLiveData && (
             <div className="inline-flex items-center gap-2">
               <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200">
@@ -398,6 +253,8 @@ export function WebsiteCheckoutDemo({
                   value={effectiveLiveBizId}
                   onChange={(e) => {
                     setSelectedLiveBizId(e.target.value);
+                    setGatewayOpen(false);
+                    setLiveInvoiceRef(null);
                     setCompletedResult(null);
                     setLiveError(null);
                   }}
@@ -421,14 +278,12 @@ export function WebsiteCheckoutDemo({
         </div>
       )}
 
-      {/* Simulated Website Browser Frame */}
       <div className="flex justify-center">
         <div
           className={`w-full transition-all duration-200 bg-white border border-slate-300 rounded-xl shadow-sm overflow-hidden ${
             viewport === 'mobile' ? 'max-w-[420px]' : 'max-w-full'
           }`}
         >
-          {/* Simulated Browser Chrome */}
           <div className="bg-slate-100 border-b border-slate-200 px-4 py-2.5 flex items-center justify-between gap-3">
             <div className="flex items-center gap-1.5 shrink-0" aria-hidden="true">
               <span className="w-2.5 h-2.5 rounded-full bg-slate-300" />
@@ -463,9 +318,7 @@ export function WebsiteCheckoutDemo({
             </div>
           </div>
 
-          {/* Browser Viewport Content */}
           <div className="relative bg-slate-50 min-h-[600px]">
-            {/* Redirect Mode View: full page switches to PayLedger Hosted Checkout */}
             {gatewayOpen && flowMode === 'redirect' ? (
               <div className="py-8 px-3 sm:px-6 bg-[#E5E7EB] min-h-[600px] flex flex-col items-center justify-center">
                 <div className="w-full max-w-sm mb-3 flex items-center justify-between text-xs text-slate-600">
@@ -486,15 +339,14 @@ export function WebsiteCheckoutDemo({
                   invoiceRef={liveInvoiceRef || samplePayload.invoice.invoiceRef}
                   demoPayload={useLiveMode ? null : samplePayload}
                   demoUsedTxIds={usedDemoTxIds}
-                  onDemoComplete={handleDemoComplete}
+                  onDemoComplete={handleCheckoutComplete}
+                  onCheckoutComplete={handleCheckoutComplete}
                   onExit={() => setGatewayOpen(false)}
                 />
               </div>
             ) : (
-              /* Merchant Storefront Checkout View */
               <div className="bg-white min-h-[600px] flex flex-col justify-between">
                 <div>
-                  {/* Demo Merchant Storefront Header (Top Bar Contract) */}
                   <header className="border-b border-slate-200 px-5 sm:px-8 py-4 flex items-center justify-between gap-6">
                     <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
                       Dhroon Digital
@@ -512,7 +364,6 @@ export function WebsiteCheckoutDemo({
                     </div>
                   </header>
 
-                  {/* Storefront Body */}
                   {completedResult && !gatewayOpen ? (
                     <div className="max-w-lg mx-auto px-5 py-12 text-center space-y-5">
                       <div
@@ -533,11 +384,15 @@ export function WebsiteCheckoutDemo({
                         <h3 className="text-xl font-semibold text-slate-900">
                           {completedResult.invoice.status === 'PAID'
                             ? `Order ${orderCode} Confirmed`
+                            : completedResult.invoice.status === 'AUTO_VERIFICATION_PENDING'
+                            ? `Order ${orderCode} Submitted — Checking SMS`
                             : `Order ${orderCode} Received — Verification Pending`}
                         </h3>
                         <p className="text-xs text-slate-600 leading-relaxed">
                           {completedResult.invoice.status === 'PAID'
                             ? 'PayLedger ওয়েবহুকের মাধ্যমে আপনার ওয়েবসাইটে পেমেন্ট কনফার্ম হয়ে গেছে এবং কাস্টমার তার অর্ডার রিসিট দেখতে পাচ্ছে।'
+                            : completedResult.invoice.status === 'AUTO_VERIFICATION_PENDING'
+                            ? 'কাস্টমারের TrxID জমা হয়েছে — ফোনে SMS কনফার্মেশন আসলেই অর্ডারটি নিজে থেকে Paid হয়ে যাবে।'
                             : 'কাস্টমার TrxID ছাড়া সাবমিট করায় অর্ডারটি অ্যাডমিন রিভিউয়ের জন্য পেন্ডিং হিসেবে সেভ হয়েছে।'}
                         </p>
                       </div>
@@ -585,7 +440,6 @@ export function WebsiteCheckoutDemo({
                           : 'grid-cols-1 lg:grid-cols-12 max-w-5xl'
                       }`}
                     >
-                      {/* Left: Website Product & Billing Summary */}
                       <div className={viewport === 'mobile' ? 'space-y-5' : 'lg:col-span-7 space-y-6'}>
                         <div>
                           <p className="text-xs text-slate-500">
@@ -641,7 +495,6 @@ export function WebsiteCheckoutDemo({
                         </div>
                       </div>
 
-                      {/* Right: Payment Gateway Trigger Box */}
                       <div className={viewport === 'mobile' ? '' : 'lg:col-span-5'}>
                         <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4">
                           <div className="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -721,7 +574,6 @@ export function WebsiteCheckoutDemo({
                   )}
                 </div>
 
-                {/* Storefront Footer */}
                 <footer className="border-t border-slate-200 px-5 sm:px-8 py-3 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>© 2026 Dhroon Digital Store</span>
                   <span>Checkout powered by Dhroon PayLedger</span>
@@ -729,7 +581,6 @@ export function WebsiteCheckoutDemo({
               </div>
             )}
 
-            {/* Popup Overlay Mode: exact 5-step checkout modal over the merchant website */}
             {gatewayOpen && flowMode === 'popup' && (
               <div
                 className="absolute inset-0 z-20 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
@@ -742,7 +593,8 @@ export function WebsiteCheckoutDemo({
                   invoiceRef={liveInvoiceRef || samplePayload.invoice.invoiceRef}
                   demoPayload={useLiveMode ? null : samplePayload}
                   demoUsedTxIds={usedDemoTxIds}
-                  onDemoComplete={handleDemoComplete}
+                  onDemoComplete={handleCheckoutComplete}
+                  onCheckoutComplete={handleCheckoutComplete}
                   onExit={() => setGatewayOpen(false)}
                 />
               </div>
@@ -751,7 +603,6 @@ export function WebsiteCheckoutDemo({
         </div>
       </div>
 
-      {/* How Websites Connect — Simple Guide */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
           <div>

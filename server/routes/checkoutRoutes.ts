@@ -146,7 +146,7 @@ function loadAndRefreshPublicInvoice(invoiceRefOrId: string): RawCheckoutInvoice
   return row;
 }
 
-function buildPublicCheckoutPayload(row: RawCheckoutInvoiceRow) {
+function getGroupedCheckoutOptions(row: RawCheckoutInvoiceRow) {
   const db = getDb();
 
   let accountQuery = `
@@ -297,6 +297,13 @@ function buildPublicCheckoutPayload(row: RawCheckoutInvoiceRow) {
     entry.accounts = rotatedAll;
   }
 
+  return Array.from(groupedMap.values());
+}
+
+function buildPublicCheckoutPayload(row: RawCheckoutInvoiceRow) {
+  const db = getDb();
+  const paymentOptions = getGroupedCheckoutOptions(row);
+
   const lastAttempt = db
     .prepare(
       `SELECT
@@ -312,7 +319,7 @@ function buildPublicCheckoutPayload(row: RawCheckoutInvoiceRow) {
        JOIN payment_providers p ON p.id = pa.provider_id
        LEFT JOIN receiving_accounts ra ON ra.id = pa.receiving_account_id
        WHERE pa.invoice_id = ?
-       ORDER BY pa.created_at DESC
+       ORDER BY pa.created_at DESC, pa.rowid DESC
        LIMIT 1`
     )
     .get(row.id) as
@@ -346,7 +353,7 @@ function buildPublicCheckoutPayload(row: RawCheckoutInvoiceRow) {
       createdAt: row.created_at,
       settledTxId: row.settled_tx_id,
     },
-    paymentOptions: Array.from(groupedMap.values()),
+    paymentOptions,
     lastAttempt: lastAttempt
       ? {
           status: lastAttempt.status,
@@ -455,6 +462,7 @@ checkoutRoutes.post('/:invoiceRef/submit', checkoutSubmitLimiter, (req, res) => 
            AND ra.business_id = ?
            AND ra.is_active = 1
            AND ra.verification_status = 'VERIFIED'
+           AND p.is_active = 1
            AND p.code = ?`
       )
       .get(targetReceivingAccountId, row.business_id, normalizedCode) as { id: string } | undefined;
@@ -468,24 +476,15 @@ checkoutRoutes.post('/:invoiceRef/submit', checkoutSubmitLimiter, (req, res) => 
     }
     targetReceivingAccountId = account.id;
   } else {
-    const fallbackAcc = db
-      .prepare(
-        `SELECT ra.id
-         FROM receiving_accounts ra
-         JOIN payment_providers p ON p.id = ra.provider_id
-         WHERE ra.business_id = ?
-           AND ra.is_active = 1
-           AND ra.verification_status = 'VERIFIED'
-           AND p.code = ?
-         ORDER BY ra.created_at ASC
-         LIMIT 1`
-      )
-      .get(row.business_id, normalizedCode) as { id: string } | undefined;
+    const providerOption = getGroupedCheckoutOptions(row).find(
+      (opt) => opt.providerCode === normalizedCode
+    );
+    const fallbackAcc = providerOption?.accounts[0];
 
     if (!fallbackAcc) {
       res.status(400).json({
         error: 'NO_VERIFIED_RECEIVING_ACCOUNT',
-        message: `No verified ${normalizedCode} receiving number is configured for this shop.`,
+        message: `No online verified ${normalizedCode} receiving number is currently available for this shop.`,
       });
       return;
     }

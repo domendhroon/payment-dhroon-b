@@ -9,6 +9,11 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
+import {
+  computeBrowserHmacHex,
+  GATEWAY_ORIGIN,
+  WEBHOOK_PAYLOADS,
+} from './guideSnippets';
 
 interface IntegrationApiDocsModalProps {
   open: boolean;
@@ -19,100 +24,6 @@ interface IntegrationApiDocsModalProps {
 
 type ModalTab = 'overview' | 'headers' | 'hmac' | 'webhooks';
 
-const WEBHOOK_PAYLOADS: Array<{
-  eventType: string;
-  trigger: string;
-  payload: Record<string, unknown>;
-}> = [
-  {
-    eventType: 'invoice.paid',
-    trigger: 'Sent when an invoice is settled automatically via SMS match or authorized manual review.',
-    payload: {
-      eventId: 'evt_01JDHROONPAID901',
-      eventType: 'invoice.paid',
-      occurredAt: '2026-12-01T15:30:12.000Z',
-      businessId: 'biz_alpha123',
-      data: {
-        invoiceId: 'inv_99182736',
-        invoiceRef: 'PL-2026-847291',
-        status: 'PAID',
-        paymentStatus: 'SUCCESSFUL',
-        verificationMode: 'AUTO',
-        transactionId: 'tx_44556677',
-        externalTxId: 'BK882299AA',
-        amountMinor: 50000,
-        currency: 'BDT',
-        paidAt: '2026-12-01T15:30:12.000Z',
-      },
-    },
-  },
-  {
-    eventType: 'payment.manual_pending',
-    trigger: 'Sent when TxID is omitted or sender/amount discrepancies require finance team verification.',
-    payload: {
-      eventId: 'evt_01JDHROONMAN302',
-      eventType: 'payment.manual_pending',
-      occurredAt: '2026-12-01T15:31:05.000Z',
-      businessId: 'biz_alpha123',
-      data: {
-        invoiceId: 'inv_99182740',
-        invoiceRef: 'PL-2026-847310',
-        attemptId: 'att_55001122',
-        status: 'MANUAL_VERIFICATION_PENDING',
-        paymentStatus: 'REVIEW_REQUIRED',
-      },
-    },
-  },
-  {
-    eventType: 'invoice.rejected',
-    trigger: 'Sent when an invoice is cancelled or a manual verification attempt is rejected.',
-    payload: {
-      eventId: 'evt_01JDHROONREJ404',
-      eventType: 'invoice.rejected',
-      occurredAt: '2026-12-01T15:35:00.000Z',
-      businessId: 'biz_alpha123',
-      data: {
-        invoiceId: 'inv_99182740',
-        invoiceRef: 'PL-2026-847310',
-        status: 'REJECTED',
-        paymentStatus: 'REJECTED',
-        reason: 'Sender transaction did not match bank statement',
-      },
-    },
-  },
-  {
-    eventType: 'invoice.expired',
-    trigger: 'Sent automatically when an unpaid invoice passes expires_at without settlement.',
-    payload: {
-      eventId: 'evt_01JDHROONEXP500',
-      eventType: 'invoice.expired',
-      occurredAt: '2026-12-01T16:00:00.000Z',
-      businessId: 'biz_alpha123',
-      data: {
-        invoiceId: 'inv_99182799',
-        invoiceRef: 'PL-2026-847399',
-        status: 'EXPIRED',
-        paymentStatus: 'REJECTED',
-      },
-    },
-  },
-];
-
-async function computeBrowserHmacHex(secret: string, message: string): Promise<string> {
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(message));
-  return Array.from(new Uint8Array(sigBuf))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
 export function IntegrationApiDocsModal({
   open,
   onClose,
@@ -122,7 +33,6 @@ export function IntegrationApiDocsModal({
   const [activeTab, setActiveTab] = useState<ModalTab>('overview');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Interactive HMAC signature tester state
   const [sampleTimestamp, setSampleTimestamp] = useState(() => String(Math.floor(Date.now() / 1000)));
   const [sampleSecret, setSampleSecret] = useState(webhookSecretHint || 'whsec_test_secret_1234567890');
   const [sampleBody, setSampleBody] = useState(() =>
@@ -131,10 +41,13 @@ export function IntegrationApiDocsModal({
   const [computedSig, setComputedSig] = useState<string>('');
 
   useEffect(() => {
+    if (open) {
+      setSampleTimestamp(String(Math.floor(Date.now() / 1000)));
+    }
     if (webhookSecretHint) {
       setSampleSecret(webhookSecretHint);
     }
-  }, [webhookSecretHint]);
+  }, [open, webhookSecretHint]);
 
   useEffect(() => {
     let active = true;
@@ -174,11 +87,11 @@ export function IntegrationApiDocsModal({
   const resolvedApiKey = apiKeyHint || 'pl_live_YOUR_API_KEY';
   const resolvedWebhookSecret = webhookSecretHint || 'whsec_YOUR_WEBHOOK_SECRET';
 
-  const simpleHandoffSummary = `Gateway URL: https://payment.dhroon.xyz
+  const simpleHandoffSummary = `Gateway URL: ${GATEWAY_ORIGIN}
 API Key (X-Api-Key): ${resolvedApiKey}
 Webhook Secret: ${resolvedWebhookSecret}
 
-1) Create invoice: POST https://payment.dhroon.xyz/api/v1/integrations/ext/invoices
+1) Create invoice: POST ${GATEWAY_ORIGIN}/api/v1/integrations/ext/invoices
 2) Redirect customer to returned "checkoutUrl"
 3) Confirm order on webhook event "invoice.paid" (verify X-DHROON-SIGNATURE)`;
 
@@ -209,7 +122,7 @@ export function verifyDhroonSignature(
   return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
 }`;
 
-  const curlRequestSample = `curl -X POST https://payment.dhroon.xyz/api/v1/integrations/ext/invoices \\
+  const curlRequestSample = `curl -X POST ${GATEWAY_ORIGIN}/api/v1/integrations/ext/invoices \\
   -H "Content-Type: application/json" \\
   -H "X-Api-Key: ${resolvedApiKey}" \\
   -H "Idempotency-Key: order-1042-attempt-1" \\
@@ -233,7 +146,6 @@ export function verifyDhroonSignature(
         className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <KeyRound className="w-4 h-4 text-slate-900" />
@@ -257,7 +169,6 @@ export function verifyDhroonSignature(
           </button>
         </div>
 
-        {/* Navigation Tabs */}
         <div className="px-6 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center gap-2 flex-wrap">
           <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg flex-wrap">
             <button
@@ -299,7 +210,6 @@ export function verifyDhroonSignature(
           </div>
         </div>
 
-        {/* Scrollable Content */}
         <div className="p-6 overflow-y-auto space-y-6 text-xs text-slate-700">
           {activeTab === 'overview' && (
             <div className="space-y-6">
@@ -508,7 +418,6 @@ export function verifyDhroonSignature(
                 </pre>
               </div>
 
-              {/* Interactive HMAC Signature Calculator */}
               <div className="border border-slate-200 rounded-lg p-4 space-y-3 bg-slate-50/70">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 font-semibold text-slate-900">

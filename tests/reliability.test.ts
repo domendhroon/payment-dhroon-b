@@ -1804,4 +1804,243 @@ describe('Dhroon PayLedger Reliability, Delayed SMS, Strict Verification & Monit
     expect(blockedManualConfirm.status).toBe(400);
     expect(blockedManualConfirm.body.error).toBe('CONFIRM_FAILED');
   });
+
+  it('17. Dynamic failover for provider-only invoices, offline fallback protection, cross-tenant account validation, and superseded TxID recovery', async () => {
+    const bizRes = await request(app)
+      .post('/api/v1/admin/businesses')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ code: 'BUGFIX_REGR_SHOP', name: 'Regression Shop' });
+    expect(bizRes.status).toBe(201);
+    const shopId = bizRes.body.business.id as string;
+
+    const intRes = await request(app)
+      .post('/api/v1/admin/integrations')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ businessId: shopId, name: 'Regression Storefront' });
+    expect(intRes.status).toBe(201);
+    const shopApiKey = intRes.body.apiKey as string;
+
+    const phones: Array<{ id: string; secret: string }> = [];
+    for (let i = 1; i <= 2; i++) {
+      const pairRes = await request(app)
+        .post('/api/v1/admin/devices/pairing-token')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ businessId: shopId, label: `RegrPhone-${i}` });
+      const enrollRes = await request(app).post('/api/v1/devices/enroll').send({
+        pairingToken: pairRes.body.pairingToken,
+        deviceUid: `ANDROID-REGR-00${i}`,
+        deviceName: `Regression Phone ${i}`,
+        appVersion: '2.1.0',
+      });
+      await request(app)
+        .post(`/api/v1/admin/devices/${enrollRes.body.deviceId}/approve`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      phones.push({ id: enrollRes.body.deviceId, secret: enrollRes.body.hmacSecret });
+    }
+
+    const acc1Res = await request(app)
+      .post('/api/v1/admin/accounts')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        businessId: shopId,
+        providerCode: 'BKASH',
+        accountNumber: '01751000001',
+        accountHolderName: 'Phone 1 Personal',
+        accountType: 'PERSONAL',
+        deviceId: phones[0].id,
+      });
+    const acc1Id = acc1Res.body.account.id as string;
+
+    const acc2Res = await request(app)
+      .post('/api/v1/admin/accounts')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        businessId: shopId,
+        providerCode: 'BKASH',
+        accountNumber: '01751000002',
+        accountHolderName: 'Phone 2 Personal',
+        accountType: 'PERSONAL',
+        deviceId: phones[1].id,
+      });
+    const acc2Id = acc2Res.body.account.id as string;
+
+    // 17a. Provider-only invoice must NOT lock receiving_account_id; taking Phone 1 offline dynamically hides Phone 1
+    const provInvRes = await request(app)
+      .post('/api/v1/integrations/ext/invoices')
+      .set('X-Api-Key', shopApiKey)
+      .send({
+        businessRef: 'ORD-REGR-FAILOVER',
+        expectedAmountMinor: 50000,
+        providerCode: 'BKASH',
+      });
+    expect(provInvRes.status).toBe(201);
+    expect(provInvRes.body.invoice.receiving_account_id).toBeNull();
+    const provRef = provInvRes.body.invoice.invoice_ref as string;
+
+    // Mark Phone 1 offline after invoice creation
+    const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    db.prepare(
+      `UPDATE android_devices
+       SET last_heartbeat_at = ?, last_successful_sync_at = NULL, approved_at = ?, created_at = ?
+       WHERE id = ?`
+    ).run(tenMinAgo, tenMinAgo, tenMinAgo, phones[0].id);
+
+    const chkGet = await request(app).get(`/api/v1/checkout/${provRef}`);
+    expect(chkGet.status).toBe(200);
+    const bkashOpt = (chkGet.body.paymentOptions as Array<{ providerCode: string; accounts: Array<{ id: string }> }>).find(
+      (o) => o.providerCode === 'BKASH'
+    );
+    expect(bkashOpt?.accounts.map((a) => a.id)).toEqual([acc2Id]);
+
+    // 17b. Submitting checkout WITHOUT receivingAccountId selects online Phone 2 (not offline Phone 1)
+    const fallbackSubmit = await request(app)
+      .post(`/api/v1/checkout/${provRef}/submit`)
+      .send({
+        providerCode: 'BKASH',
+        senderNumber: '01799001122',
+        submittedTxId: 'BKFALLBACK2',
+      });
+    expect(fallbackSubmit.status).toBe(201);
+    const createdAttempt = db
+      .prepare('SELECT receiving_account_id FROM payment_attempts WHERE invoice_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(provInvRes.body.invoice.id) as { receiving_account_id: string };
+    expect(createdAttempt.receiving_account_id).toBe(acc2Id);
+
+    // 17c. External API rejects cross-tenant receivingAccountId and non-numeric MFS senderNumber
+    const crossTenantAttempt = await request(app)
+      .post(`/api/v1/integrations/ext/invoices/${provRef}/attempts`)
+      .set('X-Api-Key', shopApiKey)
+      .send({
+        providerCode: 'BKASH',
+        receivingAccountId: accBkashId, // belongs to a different business!
+        senderNumber: '01799001122',
+        submittedTxId: 'BKCROSS99',
+      });
+    expect(crossTenantAttempt.status).toBe(400);
+
+    const badSenderAttempt = await request(app)
+      .post(`/api/v1/integrations/ext/invoices/${provRef}/attempts`)
+      .set('X-Api-Key', shopApiKey)
+      .send({
+        providerCode: 'BKASH',
+        receivingAccountId: acc2Id,
+        senderNumber: 'abcdef',
+        submittedTxId: 'BKBADSEND1',
+      });
+    expect(badSenderAttempt.status).toBe(400);
+
+    // 17d. Superseded/typo TxID on an invoice later paid with another TxID does NOT block reusing that TxID elsewhere
+    const typoInv = await request(app)
+      .post('/api/v1/integrations/ext/invoices')
+      .set('X-Api-Key', shopApiKey)
+      .send({ businessRef: 'ORD-TYPO-1', expectedAmountMinor: 30000, providerCode: 'BKASH' });
+    const typoRef = typoInv.body.invoice.invoice_ref as string;
+
+    // Customer submits 'BKREAL777' by mistake on typoInv, then corrects to 'BKCORRECT88' which gets paid
+    const firstTypo = await request(app)
+      .post(`/api/v1/checkout/${typoRef}/submit`)
+      .send({
+        providerCode: 'BKASH',
+        receivingAccountId: acc2Id,
+        senderNumber: '01712121212',
+        submittedTxId: 'BKREAL777',
+      });
+    expect(firstTypo.status).toBe(201);
+
+    const smsCorrect = {
+      senderAddress: 'bKash',
+      body: 'You have received Tk 300.00 from 01712121212. TrxID BKCORRECT88',
+      receivedAt: new Date().toISOString(),
+    };
+    await request(app)
+      .post('/api/v1/sms/events')
+      .set(
+        signDeviceHeaders({
+          deviceId: phones[1].id,
+          secret: phones[1].secret,
+          method: 'POST',
+          path: '/api/v1/sms/events',
+          body: smsCorrect,
+        })
+      )
+      .send(smsCorrect);
+
+    const fixAttempt = await request(app)
+      .post(`/api/v1/checkout/${typoRef}/submit`)
+      .send({
+        providerCode: 'BKASH',
+        receivingAccountId: acc2Id,
+        senderNumber: '01712121212',
+        submittedTxId: 'BKCORRECT88',
+      });
+    expect(fixAttempt.body.verificationOutcome).toBe('AUTO_PAID');
+    expect(fixAttempt.body.invoice.status).toBe('PAID');
+
+    // Now the actual customer for ORD-TYPO-2 submits 'BKREAL777' -> allowed (not falsely blocked as replay)!
+    const secondInv = await request(app)
+      .post('/api/v1/integrations/ext/invoices')
+      .set('X-Api-Key', shopApiKey)
+      .send({ businessRef: 'ORD-TYPO-2', expectedAmountMinor: 30000, providerCode: 'BKASH' });
+    const reuseTypoRes = await request(app)
+      .post(`/api/v1/checkout/${secondInv.body.invoice.invoice_ref}/submit`)
+      .send({
+        providerCode: 'BKASH',
+        receivingAccountId: acc2Id,
+        senderNumber: '01712121212',
+        submittedTxId: 'BKREAL777',
+      });
+    expect(reuseTypoRes.body.verificationOutcome).toBe('AUTO_PENDING_SMS');
+
+    // 17e. Expired invoice with stale pending attempt must NOT hijack delayed SMS matching for a newer active invoice
+    const expStaleInv = await request(app)
+      .post('/api/v1/integrations/ext/invoices')
+      .set('X-Api-Key', shopApiKey)
+      .send({ businessRef: 'ORD-EXPHIJACK-1', expectedAmountMinor: 45000, providerCode: 'BKASH' });
+    await request(app)
+      .post(`/api/v1/checkout/${expStaleInv.body.invoice.invoice_ref}/submit`)
+      .send({
+        providerCode: 'BKASH',
+        receivingAccountId: acc2Id,
+        senderNumber: '01755009988',
+        submittedTxId: 'BKEXPFRESH1',
+      });
+    db.prepare(`UPDATE invoices SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(
+      expStaleInv.body.invoice.id
+    );
+    await request(app).get(`/api/v1/checkout/${expStaleInv.body.invoice.invoice_ref}`);
+
+    const freshActiveInv = await request(app)
+      .post('/api/v1/integrations/ext/invoices')
+      .set('X-Api-Key', shopApiKey)
+      .send({ businessRef: 'ORD-EXPHIJACK-2', expectedAmountMinor: 45000, providerCode: 'BKASH' });
+    await request(app)
+      .post(`/api/v1/checkout/${freshActiveInv.body.invoice.invoice_ref}/submit`)
+      .send({
+        providerCode: 'BKASH',
+        receivingAccountId: acc2Id,
+        senderNumber: '01755009988',
+        submittedTxId: 'BKEXPFRESH1',
+      });
+
+    const freshSmsBody = {
+      senderAddress: 'bKash',
+      body: 'You have received Tk 450.00 from 01755009988. TrxID BKEXPFRESH1',
+      receivedAt: new Date().toISOString(),
+    };
+    const freshSmsRes = await request(app)
+      .post('/api/v1/sms/events')
+      .set(
+        signDeviceHeaders({
+          deviceId: phones[1].id,
+          secret: phones[1].secret,
+          method: 'POST',
+          path: '/api/v1/sms/events',
+          body: freshSmsBody,
+        })
+      )
+      .send(freshSmsBody);
+    expect(freshSmsRes.status).toBe(201);
+    expect(freshSmsRes.body.autoSettledInvoiceId).toBe(freshActiveInv.body.invoice.id);
+    expect(acc1Id).toBeTruthy();
+  });
 });

@@ -105,7 +105,7 @@ externalRoutes.get('/invoices/:invoiceRef', (req, res) => {
     .prepare(
       `SELECT id, provider_id, sender_number, submitted_tx_id, submitted_amount_minor,
               attempt_mode, status, review_reason, created_at
-       FROM payment_attempts WHERE invoice_id = ? ORDER BY created_at DESC`
+       FROM payment_attempts WHERE invoice_id = ? ORDER BY created_at DESC, rowid DESC`
     )
     .all(invoice.id);
 
@@ -283,7 +283,7 @@ externalRoutes.get('/webhooks/deliveries', (req, res) => {
               last_error, next_retry_at, delivered_at, created_at
        FROM webhook_deliveries
        WHERE integration_id = ? AND business_id = ?
-       ORDER BY created_at DESC LIMIT 50`
+       ORDER BY created_at DESC, rowid DESC LIMIT 50`
     )
     .all(req.authIntegration!.id, req.authIntegration!.businessId);
   res.json({ deliveries });

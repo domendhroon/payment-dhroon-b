@@ -13,6 +13,12 @@ import {
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
+import {
+  buildAndroidMarkdown,
+  buildExternalMarkdown,
+  buildIntegrationSnippets,
+  GATEWAY_ORIGIN,
+} from './guideSnippets';
 
 export type DocSection = 'android' | 'external';
 
@@ -64,11 +70,16 @@ export function IntegrationDocsPanel({
 }: IntegrationDocsPanelProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showDeveloperCode, setShowDeveloperCode] = useState<boolean>(false);
-  const origin = 'https://payment.dhroon.xyz';
 
   const pairingTokenValue = issuedPairingToken || 'plpair_YOUR_PAIRING_TOKEN';
   const apiKeyValue = issuedIntegrationCreds?.apiKey || 'pl_live_YOUR_API_KEY';
   const webhookSecretValue = issuedIntegrationCreds?.webhookSecret || 'whsec_YOUR_WEBHOOK_SECRET';
+
+  const snippets = buildIntegrationSnippets(
+    pairingTokenValue,
+    apiKeyValue,
+    webhookSecretValue
+  );
 
   async function handleCopy(id: string, text: string) {
     try {
@@ -83,7 +94,10 @@ export function IntegrationDocsPanel({
   function handleDownloadMarkdown() {
     const filename =
       activeDoc === 'android' ? 'ANDROID_PAIRING_GUIDE.md' : 'WEBSITE_INTEGRATION_GUIDE.md';
-    const content = activeDoc === 'android' ? buildAndroidMarkdown() : buildExternalMarkdown();
+    const content =
+      activeDoc === 'android'
+        ? buildAndroidMarkdown(pairingTokenValue)
+        : buildExternalMarkdown(apiKeyValue, webhookSecretValue);
     const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -94,242 +108,6 @@ export function IntegrationDocsPanel({
     link.remove();
     URL.revokeObjectURL(url);
   }
-
-  function buildAndroidMarkdown() {
-    return `# Dhroon PayLedger — Android Pairing Documentation
-
-Base URL: ${origin}
-
-## Step 1 — Issue a Pairing Token
-Generate a pairing token from the Operations Console (**Android Phones & API -> Pair an Android Phone**) or \`POST /api/v1/admin/devices/pairing-token\`. It stays valid until an administrator deletes it.
-
-## Step 2 — Initial Device Registration (\`POST /api/v1/devices/enroll\`)
-Exchange the \`pairingToken\` for \`deviceId\` and your one-time \`hmacSecret\` (store securely in Android Keystore):
-\`\`\`bash
-curl -X POST ${origin}/api/v1/devices/enroll \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "pairingToken": "${pairingTokenValue}",
-    "deviceUid": "ANDROID-UID-01",
-    "deviceName": "Dhaka SIM Hub",
-    "appVersion": "2.1.0",
-    "simInfo": [{ "slot": 0, "carrier": "Grameenphone", "number": "01711000001" }]
-  }'
-\`\`\`
-
-## Step 3 — Poll Approval & Fetch Config
-- Admin approves the device in **Paired Android Phones** (\`POST /api/v1/admin/devices/:id/approve\`).
-- Poll \`GET /api/v1/devices/status\` (allowed while \`PENDING_APPROVAL\`).
-- Once \`ACTIVE\`, fetch assigned SIM/receiving accounts via \`GET /api/v1/devices/config\`.
-
-## Step 4 — Heartbeat Transmission (\`POST /api/v1/devices/heartbeat\`)
-Send periodic heartbeats every 60 seconds with battery, network, pending queue depth, and reboot telemetry:
-\`\`\`bash
-curl -X POST ${origin}/api/v1/devices/heartbeat \\
-  -H "Content-Type: application/json" \\
-  -H "X-Device-Id: <DEVICE_ID>" \\
-  -H "X-Timestamp: <CURRENT_EPOCH_MS>" \\
-  -H "X-Nonce: <RANDOM_NONCE>" \\
-  -H "X-Signature: <HMAC_SHA256_HEX>" \\
-  -d '{
-    "appVersion": "2.1.0",
-    "batteryPct": 92,
-    "networkType": "4G",
-    "isCharging": true,
-    "pendingEventCount": 0,
-    "lastRebootAt": "2026-12-01T14:00:00.000Z",
-    "lastSyncError": null
-  }'
-\`\`\`
-
-## Step 5 — Canonical HMAC-SHA256 String & Delayed SMS Ingestion
-\`\`\`
-<HTTP_METHOD>\\n<ORIGINAL_PATH_WITH_QUERY>\\n<X-Timestamp>\\n<X-Nonce>\\n<SHA256_HEX_BODY>
-\`\`\`
-- Endpoints: \`POST /api/v1/sms/events\` and \`POST /api/v1/sms/events/batch\`
-- Preserve original carrier \`receivedAt\` and optional \`capturedAt\`; sign \`X-Timestamp\` with current sync time.
-- \`syncStatus\` (\`SYNCED | DUPLICATE | UNPARSED | FAILED\`) is separate from \`paymentStatus\` (\`PENDING_VERIFICATION | REVIEW_REQUIRED | SUCCESSFUL | REJECTED | DUPLICATE\`).
-- Powered-off phones cannot capture SMS while powered off; carrier delivery timing after restart is outside app control.
-`;
-  }
-
-  function buildExternalMarkdown() {
-    return `# Dhroon PayLedger — Website Integration Guide
-
-Base URL: ${origin}
-
-## Quick Overview (For Store Owners)
-1. Create an API Key & Webhook Secret from **Connect Website or App (API)**.
-2. When a customer clicks **Pay Now** on your website, call \`POST /api/v1/integrations/ext/invoices\` to receive a hosted \`checkoutUrl\`.
-3. Redirect the customer to \`checkoutUrl\` (or open it in a popup). They will only see receiving numbers whose linked Android phone is Online, and each Transaction ID can only be used once.
-4. As soon as your Android phone receives the payment SMS and matches the TrxID, PayLedger sends an \`invoice.paid\` webhook to your website to mark the order Paid automatically.
-
-## 1. Authentication
-Include header \`X-Api-Key: ${apiKeyValue}\` on all \`/api/v1/integrations/ext/*\` requests.
-
-## 2. Create Idempotent Invoice
-\`\`\`bash
-curl -X POST ${origin}/api/v1/integrations/ext/invoices \\
-  -H "X-Api-Key: ${apiKeyValue}" \\
-  -H "Idempotency-Key: order-1042-1" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "businessRef": "ORDER-1042",
-    "expectedAmountMinor": 50000,
-    "currency": "BDT",
-    "providerCode": "BKASH",
-    "paymentChannel": "MFS_TRANSFER"
-  }'
-\`\`\`
-
-## 3. Submit Payment Attempt
-\`\`\`bash
-curl -X POST ${origin}/api/v1/integrations/ext/invoices/PL-2026-XXXXXX/attempts \\
-  -H "X-Api-Key: ${apiKeyValue}" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "providerCode": "BKASH",
-    "senderNumber": "01711223344",
-    "submittedTxId": "BK882299AA",
-    "submittedAmountMinor": 50000
-  }'
-\`\`\`
-
-## 4. Poll Status
-\`GET ${origin}/api/v1/integrations/ext/invoices/PL-2026-XXXXXX/status\`
-
-## 5. Webhook Verification
-Verify \`X-DHROON-SIGNATURE\` (HMAC-SHA256 hex) paired with \`X-DHROON-TIMESTAMP\` using secret \`${webhookSecretValue}\` over \`\${timestamp}.\${rawJsonBody}\`.
-`;
-  }
-
-  const developerHandoffMessage = `PayLedger Website Payment Setup Details
-----------------------------------------
-Gateway Base URL: ${origin}
-API Key (X-Api-Key): ${apiKeyValue}
-Webhook Secret: ${webhookSecretValue}
-
-How to connect (3 steps):
-1. When customer clicks "Pay Now", call POST ${origin}/api/v1/integrations/ext/invoices with header "X-Api-Key" and redirect customer to the returned "checkoutUrl".
-2. Receive payment confirmation webhook (eventType: "invoice.paid") at our website Webhook URL.
-3. Verify header "X-DHROON-SIGNATURE" using HMAC-SHA256("<X-DHROON-TIMESTAMP>.<rawBody>", Webhook Secret) and mark order Paid.`;
-
-  const androidEnrollSnippet = `curl -X POST ${origin}/api/v1/devices/enroll \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "pairingToken": "${pairingTokenValue}",
-    "deviceUid": "ANDROID-UID-01",
-    "deviceName": "Dhaka SIM Hub",
-    "appVersion": "2.1.0",
-    "simInfo": [
-      { "slot": 0, "carrier": "Grameenphone", "number": "01711000001" }
-    ]
-  }'`;
-
-  const androidEnrollResponse = `{
-  "deviceId": "dev_abc123",
-  "businessId": "biz_xxxxxxxx",
-  "deviceUid": "ANDROID-UID-01",
-  "status": "PENDING_APPROVAL",
-  "hmacSecret": "<64-char-hex-secret-shown-once>",
-  "hmacAlgorithm": "HMAC-SHA256"
-}`;
-
-  const androidHeartbeatSnippet = `curl -X POST ${origin}/api/v1/devices/heartbeat \\
-  -H "Content-Type: application/json" \\
-  -H "X-Device-Id: dev_abc123" \\
-  -H "X-Timestamp: <CURRENT_EPOCH_MS>" \\
-  -H "X-Nonce: <RANDOM_NONCE_12_TO_128>" \\
-  -H "X-Signature: <HMAC_SHA256_HEX>" \\
-  -d '{
-    "appVersion": "2.1.0",
-    "batteryPct": 92,
-    "networkType": "4G",
-    "isCharging": true,
-    "pendingEventCount": 0,
-    "lastRebootAt": "2026-12-01T14:00:00.000Z",
-    "lastSyncError": null
-  }'`;
-
-  const androidHeartbeatResponse = `{
-  "ok": true,
-  "deviceId": "dev_abc123",
-  "status": "ACTIVE",
-  "health": {
-    "isOnline": true,
-    "offlineDurationSec": 0,
-    "offlineThresholdSec": 300,
-    "pendingEventCount": 0
-  },
-  "serverTime": "2026-12-01T15:40:00.000Z"
-}`;
-
-  const androidHmacSnippet = `Canonical String:
-<METHOD>\\n<PATH_WITH_QUERY>\\n<X-Timestamp>\\n<X-Nonce>\\n<SHA256_HEX(rawJsonBody)>
-
-Example Headers:
-X-Device-Id: dev_abc123
-X-Timestamp: 1796142000000
-X-Nonce: 8a1f3c9b2e7041d5a6
-X-Signature: lowercase_hex(HMAC_SHA256(hmacSecret, canonicalString))`;
-
-  const androidSmsSnippet = `curl -X POST ${origin}/api/v1/sms/events/batch \\
-  -H "Content-Type: application/json" \\
-  -H "X-Device-Id: <DEVICE_ID>" \\
-  -H "X-Timestamp: <CURRENT_EPOCH_MS>" \\
-  -H "X-Nonce: <RANDOM_NONCE>" \\
-  -H "X-Signature: <HMAC_SHA256_HEX>" \\
-  -d '{
-    "pendingEventCount": 0,
-    "events": [{
-      "clientEventId": "android-evt-001",
-      "senderAddress": "bKash",
-      "body": "You have received Tk 500.00 from 01711223344. Fee Tk 0.00. TrxID BK882299AA",
-      "receivedAt": "2026-12-01T10:15:00.000Z",
-      "capturedAt": "2026-12-01T10:15:01.000Z",
-      "simSlot": 0,
-      "retryCount": 0
-    }]
-  }'`;
-
-  const extInvoiceSnippet = `curl -X POST ${origin}/api/v1/integrations/ext/invoices \\
-  -H "X-Api-Key: ${apiKeyValue}" \\
-  -H "Idempotency-Key: order-1042-attempt-1" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "businessRef": "ORDER-1042",
-    "expectedAmountMinor": 50000,
-    "currency": "BDT",
-    "providerCode": "BKASH",
-    "paymentChannel": "MFS_TRANSFER",
-    "expiresInSeconds": 1800
-  }'`;
-
-  const extAttemptSnippet = `curl -X POST ${origin}/api/v1/integrations/ext/invoices/PL-2026-XXXXXX/attempts \\
-  -H "X-Api-Key: ${apiKeyValue}" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "providerCode": "BKASH",
-    "senderNumber": "01711223344",
-    "submittedTxId": "BK882299AA",
-    "submittedAmountMinor": 50000
-  }'`;
-
-  const extWebhookSnippet = `import crypto from 'node:crypto';
-
-export function verifyDhroonWebhook(
-  rawBody: string,
-  sigHeader: string, // X-DHROON-SIGNATURE
-  tsHeader: string,  // X-DHROON-TIMESTAMP
-  secret = '${webhookSecretValue}'
-) {
-  const ts = Number(tsHeader);
-  if (!Number.isFinite(ts) || !sigHeader || Math.abs(Math.floor(Date.now() / 1000) - ts) > 300) return false;
-  const expected = crypto.createHmac('sha256', secret).update(\`\${ts}.\${rawBody}\`).digest('hex');
-  const a = Buffer.from(sigHeader.trim().toLowerCase(), 'hex');
-  const b = Buffer.from(expected, 'hex');
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}`;
 
   return (
     <section
@@ -427,14 +205,14 @@ export function verifyDhroonWebhook(
             <CodeBlock
               id="android-enroll"
               label="Step 2A — Initial Registration (POST /api/v1/devices/enroll)"
-              code={androidEnrollSnippet}
+              code={snippets.androidEnrollSnippet}
               copiedId={copiedId}
               onCopy={handleCopy}
             />
             <CodeBlock
               id="android-enroll-res"
               label="Step 2B — Expected Registration Response (201 Created)"
-              code={androidEnrollResponse}
+              code={snippets.androidEnrollResponse}
               copiedId={copiedId}
               onCopy={handleCopy}
             />
@@ -444,14 +222,14 @@ export function verifyDhroonWebhook(
             <CodeBlock
               id="android-heartbeat"
               label="Step 4A — Heartbeat Transmission (POST /api/v1/devices/heartbeat)"
-              code={androidHeartbeatSnippet}
+              code={snippets.androidHeartbeatSnippet}
               copiedId={copiedId}
               onCopy={handleCopy}
             />
             <CodeBlock
               id="android-heartbeat-res"
               label="Step 4B — Expected Heartbeat Response (200 OK)"
-              code={androidHeartbeatResponse}
+              code={snippets.androidHeartbeatResponse}
               copiedId={copiedId}
               onCopy={handleCopy}
             />
@@ -461,14 +239,14 @@ export function verifyDhroonWebhook(
             <CodeBlock
               id="android-hmac"
               label="HMAC-SHA256 Canonical Signing Format"
-              code={androidHmacSnippet}
+              code={snippets.androidHmacSnippet}
               copiedId={copiedId}
               onCopy={handleCopy}
             />
             <CodeBlock
               id="android-sms"
               label="Step 5 — Batch / Delayed SMS Ingestion (POST /api/v1/sms/events/batch)"
-              code={androidSmsSnippet}
+              code={snippets.androidSmsSnippet}
               copiedId={copiedId}
               onCopy={handleCopy}
             />
@@ -520,7 +298,6 @@ export function verifyDhroonWebhook(
         </div>
       ) : (
         <div className="p-5 space-y-6">
-          {/* Plain-language Intro */}
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1 max-w-2xl">
               <div className="text-sm font-semibold text-slate-900">
@@ -532,11 +309,10 @@ export function verifyDhroonWebhook(
             </div>
             <div className="text-xs bg-white border border-slate-200 rounded-lg px-3.5 py-2 space-y-0.5 shrink-0">
               <div className="text-slate-500">Gateway Server Address</div>
-              <div className="font-mono font-semibold text-slate-900">{origin}</div>
+              <div className="font-mono font-semibold text-slate-900">{GATEWAY_ORIGIN}</div>
             </div>
           </div>
 
-          {/* 4 Simple Visual Steps */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
             <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-2">
               <div className="flex items-center justify-between">
@@ -567,7 +343,7 @@ export function verifyDhroonWebhook(
               </div>
               <div className="text-sm font-semibold text-slate-900">টাকা ও TrxID যাচাই হবে</div>
               <p className="text-slate-600 leading-relaxed">
-                কাস্টমার টাকা পাঠিয়ে TrxID দিলে আপনার ফোনে আসা আসল SMS-এর সাথে মিলিয়ে দেখা হয়। <span className="font-medium text-slate-800">১টি TrxID শুধু ১ বারই</span> ব্যবহার করা যায়।
+                কাস্টমার টাকা পাঠিয়ে TrxID দিলে আপনার ফোনে আসা আসল SMS-এর সাথে মিলিয়ে দেখা হবে। <span className="font-medium text-slate-800">১টি TrxID শুধু ১ বারই</span> ব্যবহার করা যায়।
               </p>
             </div>
 
@@ -583,7 +359,6 @@ export function verifyDhroonWebhook(
             </div>
           </div>
 
-          {/* Plain-Language Glossary + Developer Handoff Copy Box */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
             <div className="lg:col-span-6 border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3 bg-white">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -602,7 +377,7 @@ export function verifyDhroonWebhook(
                 <div className="py-2.5">
                   <div className="font-semibold text-slate-900">Webhook URL</div>
                   <p className="text-slate-600 mt-0.5 leading-relaxed">
-                    কাস্টমারের টাকা ঠিকভাবে পাওয়া গেলে PayLedger আপনার ওয়েবসাইটের যে ঠিকানায় "পেমেন্ট সফল হয়েছে" খবর পাঠাবে।
+                    কাস্টমারের টাকা ঠিকভাবে পাওয়া গেলে PayLedger আপনার ওয়েবসাইটের যে ঠিকানায় &quot;পেমেন্ট সফল হয়েছে&quot; খবর পাঠাবে।
                   </p>
                 </div>
                 <div className="py-2.5">
@@ -630,7 +405,7 @@ export function verifyDhroonWebhook(
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleCopy('dev-handoff', developerHandoffMessage)}
+                    onClick={() => handleCopy('dev-handoff', snippets.developerHandoffMessage)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {copiedId === 'dev-handoff' ? (
@@ -646,12 +421,11 @@ export function verifyDhroonWebhook(
                 </p>
               </div>
               <pre className="text-xs font-mono bg-white border border-slate-200 text-slate-800 rounded-lg p-3.5 overflow-x-auto leading-relaxed whitespace-pre-wrap">
-                {developerHandoffMessage}
+                {snippets.developerHandoffMessage}
               </pre>
             </div>
           </div>
 
-          {/* Simple Payment Outcome Reference */}
           <div className="border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
               <div className="text-xs font-semibold text-slate-900">
@@ -693,7 +467,6 @@ export function verifyDhroonWebhook(
             </div>
           </div>
 
-          {/* Collapsible Developer Technical Reference */}
           <div className="border border-slate-200 rounded-xl overflow-hidden">
             <button
               type="button"
@@ -723,14 +496,14 @@ export function verifyDhroonWebhook(
                   <CodeBlock
                     id="ext-invoice"
                     label="Step A — Create Invoice (POST /api/v1/integrations/ext/invoices)"
-                    code={extInvoiceSnippet}
+                    code={snippets.extInvoiceSnippet}
                     copiedId={copiedId}
                     onCopy={handleCopy}
                   />
                   <CodeBlock
                     id="ext-attempt"
                     label="Step B — Submit Payment Proof (POST /api/v1/integrations/ext/invoices/:ref/attempts)"
-                    code={extAttemptSnippet}
+                    code={snippets.extAttemptSnippet}
                     copiedId={copiedId}
                     onCopy={handleCopy}
                   />
@@ -739,7 +512,7 @@ export function verifyDhroonWebhook(
                 <CodeBlock
                   id="ext-webhook"
                   label="Step C — Verify Outbound Webhook Signature (Node.js / TypeScript)"
-                  code={extWebhookSnippet}
+                  code={snippets.extWebhookSnippet}
                   copiedId={copiedId}
                   onCopy={handleCopy}
                 />
