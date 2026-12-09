@@ -1,7 +1,6 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { createApp } from './server/app.js';
 import { env } from './server/config/env.js';
 import { getDb } from './server/db/database.js';
@@ -13,6 +12,7 @@ async function startServer() {
   const app = createApp();
 
   if (!env.isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

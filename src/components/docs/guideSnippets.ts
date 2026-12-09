@@ -1,4 +1,7 @@
-export const GATEWAY_ORIGIN = 'https://payment.dhroon.xyz';
+export const GATEWAY_ORIGIN =
+  typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : 'https://payment.dhroon.xyz';
 
 export const WEBHOOK_PAYLOADS: Array<{
   eventType: string;
